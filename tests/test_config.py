@@ -57,3 +57,31 @@ def test_invalid_preset_params_type_falls_back_to_empty(tmp_path: Path) -> None:
     path.write_text('{"preset": "robot", "preset_params": [1, 2], "blocksize": 512}', encoding="utf-8")
     cfg = load_config(path)
     assert cfg.blocksize == 512 and cfg.preset == "robot" and cfg.preset_params == {}
+
+
+def test_phase3_fields_roundtrip(tmp_path: Path) -> None:
+    path = tmp_path / "voicemod" / "config.json"
+    cfg = AppConfig(monitor_device="Audífonos (ROG Delta)", monitor_enabled=True,
+                    hotkeys={"bypass": "Alt+B"}, translucent=True)
+    save_config(cfg, path)
+    assert load_config(path) == cfg
+
+
+def test_phase2_config_without_phase3_keys_still_loads(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text('{"input_device": "Mic", "preset": "robot", "preset_params": {"frecuencia": 90}}',
+                    encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.preset == "robot" and cfg.preset_params == {"frecuencia": 90.0}
+    assert cfg.monitor_device is None and cfg.monitor_enabled is False
+    assert cfg.hotkeys == {} and cfg.translucent is False
+
+
+def test_invalid_phase3_types_fall_back_without_losing_the_rest(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text('{"blocksize": 512, "monitor_device": 3, "monitor_enabled": "si", '
+                    '"hotkeys": {"bypass": 1}, "translucent": 1}', encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.blocksize == 512
+    assert cfg.monitor_device is None and cfg.monitor_enabled is False
+    assert cfg.hotkeys == {} and cfg.translucent is False

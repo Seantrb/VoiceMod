@@ -36,6 +36,8 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - [x] T3b — S17: "Voz femenina" preset with separate pitch/formant control — worker — commit: own commit
 - [x] T3c — S18: 'aire' breath param for femenina — worker — commit: own commit
 - [x] T3d — pending analysis items (L13): #1 failed switch restores selection, #15 BreathStage empty block, #2 stale error after stop, #4/#5 per-preset level calibration, #7 startup underruns — worker — commit: own commit
+- [x] T4a — S14, S19: Phase 3 backend (controller API L19, engine levels + live monitor output, hotkeys manager, tray, WebView2 check, Mica option, --cli entry, deps) — worker — commit: own commit
+- [ ] T4b — S14, S19: Phase 3 web UI (ui/ from artboard 04 wired to L19 API) + app smoke — worker — commit: own commit
 - [ ] T4 — S14: Phase 3 GUI — pending
 - [ ] T5 — S15: Phase 4 PyInstaller — pending
 - [ ] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending
@@ -110,4 +112,18 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - L15 (user decisions for Phase 3, verbatim answers): entry: "GUI por defecto, consola con --cli"; global hotkeys: "Configurables desde la ventana" (start Ctrl+Alt+B bypass / Ctrl+Alt+1-8 presets, changeable); design: "Sí, 2-3 direcciones visuales" (HTML mockups on the design canvas, user picks one); tray: "Sí, a la bandeja" (adds pystray). User will test Phase 2 later ("Despues los probare").
 - L16 (design): design/voicemod-gui/ with artboards 01-panel-compacto.html, 02-consola-tabs.html, 03-modo-streamer.html (HTML mockups; each has a #error state); awaiting user pick.
 - L17 (user, verbatim): "Si cambiemonos entonces, ahora, como seria el diseño?" — GUI stack changes from customtkinter to pywebview (HTML/CSS liquid glass via backdrop-filter on Edge WebView2; W10+W11; WebView2-missing check with clear message). Liquid-glass skills reviewed (haider-nawaz/liquid-glass-skill, affaan-m/ECC liquid-glass-design): both SwiftUI/iOS 26 only; only design principles reused (glass sparingly on controls/cards, tint, rounded/capsule, no opaque backdrop, contrast checks). Next: artboard 04-liquid-glass.html.
+- L16b (correction, review R2-004/R2-005): the design set is 01-04; 04-liquid-glass.html is the only artboard targeting pywebview (01-03 were drawn for the superseded customtkinter stack).
+- L18 (user, verbatim): "Es full transparente cuando se abra?" -> answer: no, opaque window with own background; glass panels blur it. Optional Windows 11 Mica/Acrylic. User: "Si incluyela". Chosen artboard: design/voicemod-gui/04-liquid-glass.html (01-03 are alternatives).
+- L19 (decision, Phase 3 contract — binding for T4a/T4b):
+  - Stack: pywebview (Edge WebView2) + pynput (global hotkeys) + pystray/Pillow (tray) + pywinstyles (optional Mica on Win11), all pinned in requirements.txt, installed only in .venv.
+  - `python -m voicemod` opens the GUI; `python -m voicemod --cli ...` keeps the existing console behavior unchanged.
+  - src/voicemod/controller.py: pure Python, no webview import, thread-safe (one lock), owns AudioEngine/config/presets; exposed to JS as `window.pywebview.api`. JSON-serializable methods: get_state(), get_levels() -> {input_db, output_db}, start(), stop(), retry(), set_device(kind: "input"|"output"|"monitor", name), set_monitor_enabled(bool), select_preset(slug), set_param(name, value) (chain rebuild debounced ~100 ms), set_bypass(bool), set_hotkey(action, combo) -> {ok, error}, set_translucent(bool). get_state() returns running, status text, latency_ms, devices (lists + selections + monitor_enabled), presets (slug, label, params with name/label/min/max/default/step/unit), selected_preset, params, bypass, hotkeys {action: combo}, error {code, message} or null, settings {translucent, blocksize}, translucent_supported. UI polls get_state ~4 Hz and get_levels ~10 Hz (no Python->JS pushes).
+  - Engine: per-block input/output peak levels readable from the main thread without locks; monitor output can be added/removed while running without interrupting the CABLE Input path.
+  - Hotkeys: defaults bypass Ctrl+Alt+B, presets Ctrl+Alt+1..8; configurable and persisted; invalid/duplicate combos rejected with a Spanish message; listener thread only enqueues actions into the controller.
+  - Tray: closing the window hides it to the tray (audio keeps running); tray menu Mostrar / Bypass / Salir.
+  - WebView2 missing: native Windows message with Microsoft's official download link, clean exit.
+  - Mica (S19): setting "Fondo translucido (Windows 11)", off by default, only offered when supported; falls back to the app's own background.
+  - Errors: VB-Cable missing / mic disconnected shown as the banner with Reintentar (retry()).
+- S19 (user, verbatim): "Si incluyela" (include the optional Windows 11 translucent background setting).
+- L20 (evidence, T4a): backend per L19 by worker; verify (Risk items 4,5): concurrency stress clean (monitor swap 2000 cycles, 6x150 controller calls), WebView2 detection correct, JS API exact; fixed B1 translucent fallback rollback, A1 non-string hotkey, A2 observers outside lock, A4 monitor-only retry; transitive deps pinned. 295 tests pass. Mica verified on build 26300.
 - L2 (decision): streaming uses sounddevice InputStream + per-output ring buffers + OutputStreams (supports monitor as 2nd output; absorbs USB/VB-Cable clock drift; ~1 block extra latency). pedalboard.io.AudioStream rejected: single output only.

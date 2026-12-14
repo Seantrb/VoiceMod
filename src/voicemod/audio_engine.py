@@ -3,7 +3,7 @@
 Arquitectura (ver CLAUDE.md, "Decisión de audio"):
 
     InputStream (mic) --callback--> ChainSwitcher(EffectChain) --> RingBuffer --> OutputStream (CABLE Input)
-                                                  \\-> RingBuffer --> OutputStream (monitor, fase 3)
+                                                  \\-> RingBuffer --> OutputStream (monitor, opcional)
 
 Los callbacks corren en hilos de PortAudio, separados del hilo principal/GUI. Cada
 salida tiene su propio ring buffer preasignado, lo que absorbe la deriva de reloj
@@ -11,6 +11,9 @@ entre el micrófono USB y VB-Cable a costa de ~1 bloque de latencia.
 
 Los presets se cambian en caliente con `ChainSwitcher`: el hilo principal construye la cadena
 nueva y la pide; el callback hace un crossfade de ~30 ms entre la cadena vieja y la nueva.
+
+Fase 3: la salida de monitoreo se agrega o quita con el audio corriendo (`set_monitor`) sin tocar
+el camino a CABLE Input, y el callback publica el pico de entrada/salida para los medidores.
 """
 
 from __future__ import annotations
@@ -31,6 +34,15 @@ logger = logging.getLogger(__name__)
 
 # Si no llega audio del micrófono durante este tiempo, se asume desconexión.
 INPUT_TIMEOUT_S = 1.5
+# Nivel que se informa para silencio absoluto (dBFS); finito para que se serialice a JSON.
+SILENCE_DB = -120.0
+
+
+def peak_to_db(peak: float) -> float:
+    """Convierte un pico lineal (0..1) a dBFS, con piso en `SILENCE_DB`."""
+    if peak <= 0.0:
+        return SILENCE_DB
+    return max(SILENCE_DB, 20.0 * math.log10(peak))
 
 
 class AudioEngineError(RuntimeError):
@@ -178,6 +190,14 @@ def estimate_latency(
         block_ms=block_ms,
         ring_ms=block_ms * ring_blocks,
         effect_ms=effect_latency_samples / sample_rate * 1000.0,
+    )
+
+
+def _monitor_lost_message(device_name: str) -> str:
+    """Mensaje cuando la salida de monitoreo se corta (el audio a CABLE Input sigue)."""
+    return (
+        f"Se interrumpió la salida de monitoreo '{device_name}'. ¿Se desconectó? "
+        "Vuelve a conectarla o elige otra salida para escucharte."
     )
 
 
@@ -331,6 +351,7 @@ class AudioEngine:
         chain: EffectChain,
         target_blocks: int = 2,
         high_water_blocks: int = 6,
+        monitor_device: Endpoint | None = None,
     ) -> None:
         if not output_devices:
             raise ValueError("se necesita al menos una salida")
@@ -342,16 +363,23 @@ class AudioEngine:
         self._switcher = ChainSwitcher(chain, sample_rate, blocksize * 4)
         # Nivel objetivo del jitter buffer: cubre una ráfaga de WASAPI (~2 bloques de 256).
         self._target_blocks = target_blocks
-        self._rings = [
-            RingBuffer(
-                capacity=blocksize * (high_water_blocks + 2),
-                target=blocksize * target_blocks,
-                high_water=blocksize * high_water_blocks,
-            )
-            for _ in self._outputs
-        ]
+        self._high_water_blocks = high_water_blocks
+        self._main_rings: tuple[RingBuffer, ...] = tuple(self._new_ring() for _ in self._outputs)
+        # Tupla inmutable que recorre el callback de entrada: el hilo principal la reemplaza entera
+        # (asignar un atributo es atómico), nunca la modifica en el lugar. Así el callback siempre ve
+        # un conjunto coherente de rings aunque se agregue o quite el monitor en ese momento.
+        self._rings: tuple[RingBuffer, ...] = self._main_rings
         # Un buffer de lectura por salida, preasignado (el callback no reserva memoria).
         self._scratch = [np.zeros(blocksize * 4, dtype=np.float32) for _ in self._outputs]
+        # Salida de monitoreo (opcional): dispositivo deseado, su stream abierto y su error.
+        self._monitor = monitor_device
+        self._monitor_stream: Any = None
+        self._monitor_error: str | None = None
+        # Sube al abrir/cerrar el monitor: un finished_callback de un monitor ya cerrado no cuenta.
+        self._monitor_token = 0
+        # Picos lineales desde la última lectura (los escribe el callback, los lee el hilo principal).
+        self._in_peak = 0.0
+        self._out_peak = 0.0
         self._streams: list[Any] = []
         # Nombre del dispositivo de cada stream (mismo orden que `_streams`) para los mensajes.
         self._stream_names: list[str] = []
@@ -380,10 +408,13 @@ class AudioEngine:
         self._stream_error = None
         self.callback_errors = 0
         self.status_flags = 0
-        for ring in self._rings:
+        self._monitor_error = None
+        self._in_peak = self._out_peak = 0.0
+        self._rings = self._main_rings
+        for ring in self._main_rings:
             ring.reset()
         try:
-            for endpoint, ring, scratch in zip(self._outputs, self._rings, self._scratch):
+            for endpoint, ring, scratch in zip(self._outputs, self._main_rings, self._scratch):
                 stream = sd.OutputStream(
                     device=endpoint.index,
                     channels=1,
@@ -426,10 +457,21 @@ class AudioEngine:
                 f"{self._sample_rate} Hz."
             ) from exc
         logger.info("Audio iniciado: %s -> %s", self._input.name, ", ".join(o.name for o in self._outputs))
+        if self._monitor is not None:
+            # El monitor es opcional: si falla, el audio a CABLE Input sigue y se informa aparte.
+            try:
+                self._open_monitor(self._monitor)
+            except Exception as exc:  # noqa: BLE001 - cualquier fallo del monitor no es fatal
+                self._monitor_error = self._monitor_open_message(self._monitor, exc)
+                logger.warning("%s", self._monitor_error)
+            except BaseException:
+                self.stop()  # Ctrl+C a mitad de arranque: no dejar streams abiertos
+                raise
 
     def stop(self) -> None:
-        """Detiene y cierra todos los streams (idempotente)."""
+        """Detiene y cierra todos los streams (idempotente). Recuerda el monitor para el próximo start."""
         self._running = False
+        self._close_monitor()
         for stream in self._streams:
             try:
                 stream.stop()
@@ -439,6 +481,123 @@ class AudioEngine:
         self._streams.clear()
         self._stream_names.clear()
         self._input_stream = None
+
+    # --- salida de monitoreo (hilo principal) ------------------------------------------
+
+    @property
+    def monitor_device(self) -> Endpoint | None:
+        """Salida de monitoreo elegida (None = sin monitoreo)."""
+        return self._monitor
+
+    @property
+    def monitor_error(self) -> str | None:
+        """Mensaje si el monitor no se pudo abrir o se cortó; el camino a CABLE Input no se ve afectado."""
+        if self._monitor_error is not None:
+            return self._monitor_error
+        stream = self._monitor_stream
+        if self._running and stream is not None and not stream.active and self._monitor is not None:
+            return _monitor_lost_message(self._monitor.name)
+        return None
+
+    def set_monitor(self, endpoint: Endpoint | None) -> None:
+        """Agrega, cambia o quita (None) la salida de monitoreo sin interrumpir CABLE Input.
+
+        Con el audio detenido sólo se recuerda para el próximo `start`. Si no se puede abrir,
+        lanza `AudioEngineError` y queda sin monitor; el camino principal sigue intacto.
+        """
+        self._close_monitor()
+        self._monitor = endpoint
+        self._monitor_error = None
+        if endpoint is None or not self._running:
+            return
+        try:
+            self._open_monitor(endpoint)
+        except Exception as exc:  # noqa: BLE001 - se informa con un mensaje claro
+            self._monitor = None
+            raise AudioEngineError(self._monitor_open_message(endpoint, exc)) from exc
+        logger.info("Monitoreo activado en %s", endpoint.name)
+
+    def _new_ring(self) -> RingBuffer:
+        return RingBuffer(
+            capacity=self._blocksize * (self._high_water_blocks + 2),
+            target=self._blocksize * self._target_blocks,
+            high_water=self._blocksize * self._high_water_blocks,
+        )
+
+    def _open_monitor(self, endpoint: Endpoint) -> None:
+        """Abre el stream del monitor con su propio jitter buffer y lo suma a la tupla de rings."""
+        import sounddevice as sd
+
+        # Ring y buffer nuevos (se reservan aquí, en el hilo principal, no en el callback).
+        ring = self._new_ring()
+        scratch = np.zeros(self._blocksize * 4, dtype=np.float32)
+        self._monitor_token += 1
+        stream = sd.OutputStream(
+            device=endpoint.index,
+            channels=1,
+            samplerate=self._sample_rate,
+            blocksize=self._blocksize,
+            dtype="float32",
+            latency="low",
+            callback=self._make_output_callback(ring, scratch),
+            finished_callback=self._make_monitor_finished_callback(endpoint.name, self._monitor_token),
+            extra_settings=self._extra_settings(endpoint),
+        )
+        try:
+            stream.start()
+        except BaseException:
+            self._monitor_token += 1  # su finished_callback ya no cuenta
+            try:
+                stream.close()
+            except Exception:  # noqa: BLE001 - al cerrar no importa el motivo
+                logger.debug("Error al cerrar el monitor fallido", exc_info=True)
+            raise
+        self._monitor_stream = stream
+        # Reemplazo atómico de la tupla: el callback empieza a escribir en el ring nuevo.
+        self._rings = self._main_rings + (ring,)
+
+    def _close_monitor(self) -> None:
+        stream = self._monitor_stream
+        if stream is None:
+            return
+        # Primero se saca el ring de la tupla (el callback deja de escribirle) y luego se cierra.
+        self._rings = self._main_rings
+        self._monitor_stream = None
+        self._monitor_token += 1
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:  # noqa: BLE001 - al cerrar no importa el motivo
+            logger.debug("Error al cerrar el monitor", exc_info=True)
+
+    def _monitor_open_message(self, endpoint: Endpoint, exc: BaseException) -> str:
+        return (
+            f"No se pudo abrir la salida de monitoreo '{endpoint.name}' ({type(exc).__name__}: {exc}). "
+            f"El audio a Discord sigue funcionando; elige otra salida para escucharte."
+        )
+
+    def _make_monitor_finished_callback(self, device_name: str, token: int) -> Callable[[], None]:
+        session = self._session
+
+        def finished() -> None:
+            # Sólo cuenta si este monitor sigue abierto (no fue un cierre pedido ni de otra sesión).
+            if (self._running and self._monitor_error is None and session == self._session
+                    and token == self._monitor_token):
+                self._monitor_error = _monitor_lost_message(device_name)
+
+        return finished
+
+    # --- medidores (hilo principal, sin locks) ---------------------------------------------
+
+    def read_levels_db(self) -> tuple[float, float]:
+        """Picos de entrada y salida (dBFS) desde la última lectura; luego se reinician.
+
+        Sin locks: el callback sólo sube los picos y aquí se leen y ponen a cero. Si ambos coinciden,
+        a lo sumo un bloque cuenta en la lectura siguiente (irrelevante para un medidor).
+        """
+        level_in, self._in_peak = self._in_peak, 0.0
+        level_out, self._out_peak = self._out_peak, 0.0
+        return peak_to_db(level_in), peak_to_db(level_out)
 
     def __enter__(self) -> AudioEngine:
         self.start()
@@ -509,11 +668,21 @@ class AudioEngine:
             self.status_flags += 1
         self._last_input = time.monotonic()
         mono = indata[:, 0]
+        if len(mono):
+            # Pico sin arrays temporales: max/min devuelven escalares.
+            peak = float(max(mono.max(), -mono.min()))
+            if peak > self._in_peak:
+                self._in_peak = peak
         try:
             processed = self._switcher.process(mono)
         except Exception:  # noqa: BLE001 - nunca romper el hilo de audio; se cae a voz original
             self.callback_errors += 1
             processed = mono
+        if len(processed):
+            peak = float(max(processed.max(), -processed.min()))
+            if peak > self._out_peak:
+                self._out_peak = peak
+        # Se lee la tupla una sola vez: el hilo principal puede reemplazarla mientras tanto.
         for ring in self._rings:
             ring.write(processed)
 

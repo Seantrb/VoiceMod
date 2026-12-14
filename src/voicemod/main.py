@@ -1,4 +1,6 @@
-"""CLI de consola (Fases 1 y 2, más el preset "Voz femenina").
+"""Punto de entrada: sin argumentos abre la ventana (Fase 3); con --cli (u otras opciones), la consola.
+
+CLI de consola (Fases 1 y 2, más el preset "Voz femenina"):
 
 Lista dispositivos, elige entrada (preselecciona "ROG Delta") y salida (preselecciona
 "CABLE Input"), aplica un cambio de tono o un preset de efectos y reporta la latencia estimada.
@@ -13,7 +15,7 @@ import logging
 import sys
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from voicemod import __version__
 from voicemod.audio_engine import AudioEngine, AudioEngineError, Endpoint
@@ -57,8 +59,11 @@ class SelectionError(Exception):
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="voicemod",
-        description="Modulador de voz en tiempo real: micrófono -> efectos -> VB-Cable (CABLE Input).",
+        description="Modulador de voz en tiempo real: micrófono -> efectos -> VB-Cable (CABLE Input). "
+                    "Sin argumentos abre la ventana; con --cli usa la consola.",
     )
+    parser.add_argument("--cli", action="store_true",
+                        help="usa la consola en vez de la ventana (sin argumentos se abre la ventana)")
     parser.add_argument("--list-devices", action="store_true", help="lista los dispositivos y sale")
     parser.add_argument("--input", metavar="DISPOSITIVO",
                         help=f"índice o parte del nombre del micrófono (por defecto '{DEFAULT_INPUT_HINT}')")
@@ -407,9 +412,10 @@ def run(args: argparse.Namespace) -> int:
         def remember(sel: VoiceSelection) -> None:
             # No poder guardar la config nunca corta la sesión de audio.
             try:
-                save_config(AppConfig(input_device=mic.name, output_device=out.name, blocksize=blocksize,
-                                      sample_rate=sample_rate, pitch_semitones=sel.pitch,
-                                      preset=sel.preset, preset_params=dict(sel.params)))
+                # replace(): se conservan los ajustes de la ventana (monitoreo, atajos, fondo).
+                save_config(replace(cfg, input_device=mic.name, output_device=out.name, blocksize=blocksize,
+                                    sample_rate=sample_rate, pitch_semitones=sel.pitch,
+                                    preset=sel.preset, preset_params=dict(sel.params)))
             except OSError as exc:
                 logger.warning("No se pudo guardar la configuración: %s", exc)
 
@@ -430,7 +436,18 @@ def run(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def launch_gui() -> int:
+    """Abre la ventana (import diferido: la consola no carga pywebview)."""
+    setup_logging(False)
+    from voicemod.app import run_gui
+
+    return run_gui()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if not argv:
+        return launch_gui()
     args = build_parser().parse_args(argv)
     setup_logging(args.verbose)
     try:

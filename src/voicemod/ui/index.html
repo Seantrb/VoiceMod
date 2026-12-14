@@ -1,0 +1,38 @@
+<!doctype html>
+<!-- Marcador provisional (T4a): la interfaz real (artboard 04-liquid-glass) llega en T4b. -->
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>VoiceMod</title>
+<style>
+  :root { --base: #0a0c16; }
+  html, body { margin: 0; height: 100%; background: var(--base); color: #e8e9f3;
+               font: 14px "Segoe UI", system-ui, sans-serif; }
+  /* Con el fondo translúcido activo la página debe ser transparente para que se vea Mica. */
+  html.translucent, html.translucent body { background: transparent; }
+  main { padding: 24px; }
+  code { color: #a99bff; }
+</style>
+</head>
+<body>
+<main>
+  <h1>VoiceMod</h1>
+  <p>Interfaz en construcción. Estado: <code id="status">cargando...</code></p>
+  <p>Error: <code id="error">-</code></p>
+</main>
+<script>
+  // Sondeo mínimo del estado para comprobar el puente con Python (window.pywebview.api).
+  async function poll() {
+    try {
+      const s = await window.pywebview.api.get_state();
+      document.getElementById("status").textContent = s.status;
+      document.getElementById("error").textContent = s.error ? s.error.message : "-";
+      document.documentElement.classList.toggle("translucent", s.settings.translucent && s.translucent_supported);
+    } catch (e) {
+      document.getElementById("status").textContent = String(e);
+    }
+  }
+  window.addEventListener("pywebviewready", () => { poll(); setInterval(poll, 250); });
+</script>
+</body>
+</html>

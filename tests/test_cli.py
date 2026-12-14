@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import types
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -376,3 +378,183 @@ def test_chain_build_error_during_hotkey_keeps_current_preset(
     assert "No se pudo aplicar el preset Robot: pedalboard no disponible" in out
     # '+' sigue actuando sobre Grave (el preset vigente), no sobre Robot.
     assert "No se pudo aplicar el preset Grave: pedalboard no disponible" in out
+
+
+# --- Fase 3: entrada GUI por defecto, --cli y la app ------------------------------------------
+
+
+def test_no_args_launches_gui_and_cli_flag_keeps_console(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launched: list[bool] = []
+
+    def fake_gui() -> int:
+        launched.append(True)
+        return 0
+
+    monkeypatch.setattr(cli, "launch_gui", fake_gui)
+    assert cli.main([]) == 0
+    assert launched == [True]
+    capsys.readouterr()
+    assert cli.main(["--cli", "--list-presets"]) == 0
+    assert launched == [True]  # --cli no abre la ventana
+    assert "Presets disponibles" in capsys.readouterr().out
+
+
+def test_cli_help_mentions_cli_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["--cli", "--help"])
+    assert "--cli" in capsys.readouterr().out
+
+
+def test_cli_run_keeps_gui_settings_in_config(fake_engine: type[FakeEngine], tmp_path: Path) -> None:
+    from voicemod.config import AppConfig, save_config
+
+    save_config(AppConfig(hotkeys={"bypass": "Alt+B"}, monitor_device="Audífonos (ROG Delta)",
+                          monitor_enabled=True, translucent=True), tmp_path / "voicemod" / "config.json")
+    assert cli.main(["--cli", "--yes", "--preset", "robot"]) == 0
+    cfg = _config(tmp_path)
+    assert cfg["preset"] == "robot"
+    assert cfg["hotkeys"] == {"bypass": "Alt+B"} and cfg["translucent"] is True
+    assert cfg["monitor_device"] == "Audífonos (ROG Delta)" and cfg["monitor_enabled"] is True
+
+
+class _FakeEvent:
+    def __init__(self) -> None:
+        self.handlers: list[object] = []
+
+    def __iadd__(self, handler: object) -> _FakeEvent:
+        self.handlers.append(handler)
+        return self
+
+
+class _FakeWindow:
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
+        self.events = types.SimpleNamespace(closing=_FakeEvent(), shown=_FakeEvent())
+        self.hidden = self.destroyed = False
+        self.native = None
+
+    def hide(self) -> None:
+        self.hidden = True
+
+    def show(self) -> None:
+        self.hidden = False
+
+    def restore(self) -> None:
+        pass
+
+    def destroy(self) -> None:
+        self.destroyed = True
+
+
+class _FakeWebview:
+    def __init__(self) -> None:
+        self.windows: list[_FakeWindow] = []
+        self.on_start: Callable[[], None] | None = None
+
+    def create_window(self, title: str, **kwargs: object) -> _FakeWindow:
+        window = _FakeWindow(title=title, **kwargs)
+        self.windows.append(window)
+        return window
+
+    def start(self, func: Callable[[], None] | None = None, **_kwargs: object) -> None:
+        if func is not None:
+            func()
+        if self.on_start is not None:
+            self.on_start()
+
+
+class _FakeController:
+    def __init__(self, **kwargs: object) -> None:
+        self.kwargs = kwargs
+        self.started = self.shut = self.dispatching = False
+        self.listener: object = None
+        self.actions: list[str] = []
+
+    def start(self) -> dict[str, object]:
+        self.started = True
+        return {"ok": True, "error": None}
+
+    def attach_hotkey_listener(self, listener: object) -> None:
+        self.listener = listener
+
+    def start_dispatcher(self) -> None:
+        self.dispatching = True
+
+    def enqueue_action(self, action: str) -> None:
+        self.actions.append(action)
+
+    def translucent_enabled(self) -> bool:
+        return False
+
+    def bypass_enabled(self) -> bool:
+        return False
+
+    def shutdown(self) -> None:
+        self.shut = True
+
+
+class _FakePart:
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.args, self.kwargs = args, kwargs
+        self.started = self.stopped = False
+
+    def start(self, *_args: object) -> bool:
+        self.started = True
+        return True
+
+    def stop(self) -> None:
+        self.stopped = True
+
+
+def _app(webview2: bool = True) -> tuple[object, _FakeWebview, types.SimpleNamespace]:
+    from voicemod.app import App
+
+    shown: list[bool] = []
+    platform = types.SimpleNamespace(
+        webview2_installed=lambda: webview2,
+        show_webview2_missing=lambda: shown.append(True),
+        translucent_supported=lambda: False,
+        window_handle=lambda _w: None,
+        apply_translucent=lambda *_a, **_k: True,
+        shown=shown,
+    )
+    web = _FakeWebview()
+    app = App(controller_factory=_FakeController, webview_module=web, platform=platform,
+              tray_factory=_FakePart, listener_factory=_FakePart)
+    return app, web, platform
+
+
+def test_app_without_webview2_shows_message_and_exits() -> None:
+    from voicemod.app import EXIT_WEBVIEW2_MISSING
+
+    app, web, platform = _app(webview2=False)
+    assert app.run() == EXIT_WEBVIEW2_MISSING  # type: ignore[attr-defined]
+    assert platform.shown == [True] and web.windows == []
+
+
+def test_app_close_hides_to_tray_and_quit_stops_everything() -> None:
+    app, web, _platform = _app()
+
+    def during_gui() -> None:
+        window = web.windows[0]
+        assert window.kwargs["width"] == 900 and window.kwargs["height"] == 640
+        assert str(window.kwargs["url"]).endswith("index.html")
+        assert isinstance(window.kwargs["js_api"], _FakeController)
+        controller = window.kwargs["js_api"]
+        assert controller.started and controller.dispatching
+        assert isinstance(controller.listener, _FakePart)
+        assert controller.listener.args[0] == controller.enqueue_action  # sólo encola acciones
+        closing = window.events.closing.handlers[0]
+        assert closing() is False and window.hidden  # cerrar = ocultar en la bandeja
+        assert controller.shut is False
+        app.quit()  # type: ignore[attr-defined]  # "Salir" de la bandeja
+        assert window.destroyed and closing() is True
+
+    web.on_start = during_gui
+    assert app.run() == 0  # type: ignore[attr-defined]
+    controller = web.windows[0].kwargs["js_api"]
+    assert controller.shut is True
+    assert app.tray.started and app.tray.stopped  # type: ignore[attr-defined]
+    assert controller.listener.stopped

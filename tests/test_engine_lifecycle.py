@@ -259,3 +259,141 @@ def test_input_callback_goes_through_the_switcher(fake_sd: FakeSoundDevice) -> N
     assert engine.callback_errors == 0
     assert np.allclose(out, 0.25)
     engine.stop()
+
+
+# --- Fase 3: niveles y salida de monitoreo en caliente ----------------------------------
+
+PHONES = Endpoint(index=3, name="Audífonos (ROG Delta)", wasapi=False)
+
+
+class _Half:
+    """Etapa de prueba: baja 6 dB (sin latencia)."""
+
+    latency_samples = 0
+
+    def reset(self) -> None:
+        pass
+
+    def process(self, block: Any) -> Any:
+        return block * 0.5
+
+
+def _stream(fake_sd: FakeSoundDevice, kind: str, device: int) -> FakeStream:
+    return next(s for s in fake_sd.created if s.kind == kind and s.device == device and not s.closed)
+
+
+def _pull_from(stream: FakeStream) -> Any:
+    import numpy as np
+
+    out = np.zeros((256, 1), dtype=np.float32)
+    stream.callback(out, 256, None, None)
+    return out
+
+
+def test_levels_are_silence_before_audio_and_peak_since_last_read(fake_sd: FakeSoundDevice) -> None:
+    engine = AudioEngine(MIC, [CABLE], 48000, 256, EffectChain([_Half()]))
+    assert engine.read_levels_db() == (audio_engine.SILENCE_DB, audio_engine.SILENCE_DB)
+    engine.start()
+    _feed(fake_sd, 0.1, 1)
+    _feed(fake_sd, 0.5, 1)
+    _feed(fake_sd, 0.2, 1)
+    level_in, level_out = engine.read_levels_db()
+    assert level_in == pytest.approx(-6.02, abs=0.01)  # pico de 0,5
+    assert level_out == pytest.approx(-12.04, abs=0.01)  # 0,25 tras la etapa
+    # La lectura reinicia el pico: sin bloques nuevos vuelve a silencio.
+    assert engine.read_levels_db() == (audio_engine.SILENCE_DB, audio_engine.SILENCE_DB)
+    _feed(fake_sd, -0.25, 1)  # el pico usa el valor absoluto
+    assert engine.read_levels_db()[0] == pytest.approx(-12.04, abs=0.01)
+    engine.stop()
+
+
+def test_monitor_can_be_added_and_removed_without_touching_cable_path(fake_sd: FakeSoundDevice) -> None:
+    import numpy as np
+
+    engine = _engine()
+    engine.start()
+    cable = _stream(fake_sd, "output", CABLE.index)
+    engine.set_monitor(PHONES)
+    assert engine.monitor_device == PHONES
+    monitor = _stream(fake_sd, "output", PHONES.index)
+    assert monitor.active and cable.active and not cable.closed
+    assert len(fake_sd.open_streams()) == 3
+    _feed(fake_sd, 0.25, 3)
+    assert np.allclose(_pull_from(cable), 0.25)
+    assert np.allclose(_pull_from(monitor), 0.25)
+
+    engine.set_monitor(None)
+    assert monitor.closed and not cable.closed and cable.active
+    assert engine.monitor_device is None
+    for _ in range(2):
+        assert np.allclose(_pull_from(cable), 0.25)  # lo que ya estaba en el ring de CABLE
+    _feed(fake_sd, 0.5, 3)
+    assert np.allclose(_pull_from(cable), 0.5)
+    assert engine.check_health() is None
+    engine.stop()
+    assert fake_sd.open_streams() == []
+
+
+def test_switching_monitor_device_while_running_replaces_only_the_monitor(fake_sd: FakeSoundDevice) -> None:
+    other = Endpoint(index=5, name="Altavoces", wasapi=False)
+    engine = _engine()
+    engine.start()
+    cable = _stream(fake_sd, "output", CABLE.index)
+    engine.set_monitor(PHONES)
+    first = _stream(fake_sd, "output", PHONES.index)
+    engine.set_monitor(other)
+    assert first.closed and _stream(fake_sd, "output", other.index).active
+    assert cable.active and not cable.closed
+    engine.stop()
+
+
+def test_monitor_open_failure_keeps_cable_running(fake_sd: FakeSoundDevice) -> None:
+    import numpy as np
+
+    fake_sd.on_start[("output", PHONES.index)] = _raise(FakePortAudioError("Device unavailable"))
+    engine = _engine()
+    engine.start()
+    cable = _stream(fake_sd, "output", CABLE.index)
+    with pytest.raises(AudioEngineError) as info:
+        engine.set_monitor(PHONES)
+    assert PHONES.name in str(info.value)
+    assert engine.monitor_device is None
+    assert len(fake_sd.open_streams()) == 2 and cable.active
+    _feed(fake_sd, 0.25, 3)
+    assert np.allclose(_pull_from(cable), 0.25)
+    assert engine.check_health() is None
+    engine.stop()
+
+
+def test_monitor_set_while_stopped_opens_on_start(fake_sd: FakeSoundDevice) -> None:
+    engine = _engine()
+    engine.set_monitor(PHONES)
+    assert fake_sd.created == []
+    engine.start()
+    assert _stream(fake_sd, "output", PHONES.index).active
+    assert len(fake_sd.open_streams()) == 3
+    engine.stop()
+    assert fake_sd.open_streams() == []
+    assert engine.monitor_device == PHONES  # se recuerda para el próximo start
+
+
+def test_monitor_given_at_construction_and_its_loss_is_not_fatal(fake_sd: FakeSoundDevice) -> None:
+    engine = AudioEngine(MIC, [CABLE], 48000, 256, EffectChain(), monitor_device=PHONES)
+    engine.start()
+    monitor = _stream(fake_sd, "output", PHONES.index)
+    monitor.active = False
+    monitor.finished_callback()  # se desconectaron los audífonos
+    assert engine.check_health() is None  # el camino a CABLE Input sigue sano
+    problem = engine.monitor_error
+    assert problem is not None and PHONES.name in problem
+    engine.stop()
+
+
+def test_monitor_failure_during_start_is_not_fatal(fake_sd: FakeSoundDevice) -> None:
+    fake_sd.on_create[("output", PHONES.index)] = _raise(FakePortAudioError("Invalid device"))
+    engine = AudioEngine(MIC, [CABLE], 48000, 256, EffectChain(), monitor_device=PHONES)
+    engine.start()
+    assert len(fake_sd.open_streams()) == 2
+    assert engine.monitor_error is not None and PHONES.name in engine.monitor_error
+    assert engine.check_health() is None
+    engine.stop()

@@ -24,6 +24,11 @@ class AppConfig:
     # Fase 2: preset elegido (slug; None = modo tono de la Fase 1) y sus parámetros.
     preset: str | None = None
     preset_params: dict[str, float] = field(default_factory=dict)
+    # Fase 3 (ventana): salida de monitoreo, atajos globales {acción: combinación} y fondo translúcido.
+    monitor_device: str | None = None
+    monitor_enabled: bool = False
+    hotkeys: dict[str, str] = field(default_factory=dict)
+    translucent: bool = False
 
 
 def config_path() -> Path:
@@ -46,7 +51,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         logger.warning("Configuración %s con formato inválido; se usan valores por defecto", path)
         return AppConfig()
     known = {f.name for f in fields(AppConfig)}
-    values = _sanitize_preset({k: v for k, v in data.items() if k in known}, path)
+    values = _sanitize_phase3(_sanitize_preset({k: v for k, v in data.items() if k in known}, path), path)
     try:
         return AppConfig(**values)
     except TypeError as exc:
@@ -70,6 +75,23 @@ def _sanitize_preset(values: dict[str, Any], path: Path) -> dict[str, Any]:
         else:
             logger.warning("Parámetros de preset inválidos en %s; se ignoran", path)
             values.pop("preset_params")
+    return values
+
+
+def _sanitize_phase3(values: dict[str, Any], path: Path) -> dict[str, Any]:
+    """Descarta campos de la Fase 3 con tipos inválidos sin perder el resto."""
+    checks: dict[str, Any] = {
+        "monitor_device": lambda v: v is None or isinstance(v, str),
+        "monitor_enabled": lambda v: isinstance(v, bool),
+        "translucent": lambda v: isinstance(v, bool),
+        "hotkeys": lambda v: isinstance(v, dict) and all(
+            isinstance(k, str) and isinstance(c, str) for k, c in v.items()
+        ),
+    }
+    for name, valid in checks.items():
+        if name in values and not valid(values[name]):
+            logger.warning("Valor inválido para '%s' en %s; se ignora", name, path)
+            values.pop(name)
     return values
 
 

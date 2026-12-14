@@ -4,12 +4,17 @@ Real-time voice modulator for Windows: captures your microphone, applies voice e
 sends the result to a virtual microphone ([VB-Cable](https://vb-audio.com/Cable/)) that you
 select in Discord as "CABLE Output".
 
-> Status: **Phase 2 — console prototype with presets** (pitch shift, 8 voice presets, hot swap
-> with crossfade, bypass and console hotkeys). GUI and the `.exe` release come in later phases.
+> Status: **Phase 3 — desktop window (backend ready, UI in progress)**: window (pywebview),
+> global hotkeys, tray icon, live monitoring, optional Windows 11 translucent background, plus the
+> Phase 2 console with presets (`--cli`). The `.exe` release comes in a later phase.
 
 ## Requirements
 - Windows 10/11, Python 3.12
 - VB-Cable installed (https://vb-audio.com/Cable/ — install as administrator, then reboot)
+- For the window: Microsoft Edge **WebView2 Runtime**. It ships with Windows 11 and with most
+  up-to-date Windows 10 PCs. If it is missing, VoiceMod shows a message with Microsoft's official
+  download page (https://developer.microsoft.com/microsoft-edge/webview2/ — "Evergreen
+  Bootstrapper") and exits; install it and open VoiceMod again. The console (`--cli`) does not need it.
 
 ## Setup (development)
 ```powershell
@@ -20,7 +25,45 @@ pip install -e .
 ```
 
 ## Usage
+
+### Window (default)
 ```powershell
+python -m voicemod                         # opens the VoiceMod window
+```
+Running without arguments opens the window (900x640) and starts the audio with the remembered
+devices (defaults: microphone containing "ROG Delta" -> "CABLE Input"). From the window you pick the
+microphone, the output and the monitoring output, the preset and its sliders, bypass, monitoring
+on/off, the global hotkeys and the translucent background. If VB-Cable or the microphone is missing
+(or gets disconnected) a banner explains it, with a **Reintentar** (retry) button.
+
+- **Closing the window hides it to the tray** (notification area); the audio keeps running. The tray
+  icon menu has **Mostrar** (show the window), **Bypass** (toggle normal voice) and **Salir** (stop
+  the audio, the hotkeys and the tray, and exit).
+- **Monitoring**: hear yourself on a second output (e.g. the ROG Delta headphones) while the
+  processed voice keeps going to CABLE Input. Turning it on/off or changing its device never
+  interrupts the audio sent to Discord.
+- **Global hotkeys** (work even when the window is hidden), configurable from the window:
+
+  | Default | Action |
+  | --- | --- |
+  | `Ctrl+Alt+B` | Toggle bypass (normal voice) |
+  | `Ctrl+Alt+1` ... `Ctrl+Alt+8` | Select preset 1-8 (same order as the table below) |
+
+  A hotkey must include `Ctrl` or `Alt` plus one key (A-Z, 0-9, F1-F24, Space, Tab, Insert, Delete,
+  Home, End, PageUp, PageDown, arrows, Pause); duplicates are rejected. Note: on keyboards where
+  `Ctrl+Alt` acts as `AltGr` (e.g. Spanish layout), `Ctrl+Alt+1` may also type a character (`|`)
+  in the focused app; pick another combination if that bothers you.
+- **Fondo translúcido (Windows 11)**: optional, off by default and only offered on Windows 11. It
+  shows the system Mica material behind the window; on Windows 10 (or if it fails) the app keeps
+  its own background.
+
+Everything (devices, preset and sliders, monitoring, hotkeys, translucent background) is saved to
+`%APPDATA%\voicemod\config.json`, shared with the console.
+
+### Console (`--cli`)
+Any option (or `--cli`) runs the Phase 2 console instead of the window; behavior is unchanged.
+```powershell
+python -m voicemod --cli --yes             # console with the remembered devices and preset
 python -m voicemod --list-devices          # list WASAPI inputs and outputs
 python -m voicemod --pitch 5               # interactive device selection, +5 semitones
 python -m voicemod --pitch -4 --yes        # use preselected devices ("ROG Delta" -> "CABLE Input")
@@ -34,6 +77,7 @@ python -m voicemod --preset femenina --param formantes=18 --param brillo=60 --pa
 
 | Option | Meaning |
 | --- | --- |
+| `--cli` | Use the console instead of the window (without arguments the window opens) |
 | `--list-devices` | List devices and exit |
 | `--input`, `--output` | Device index or part of its name (defaults: `ROG Delta`, `CABLE Input`) |
 | `--pitch` | Pitch shift in semitones, -24..24 (0 = original voice); cannot be combined with `--preset` |

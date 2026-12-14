@@ -34,9 +34,9 @@ body{background:var(--base);color:var(--text);font-size:14px;line-height:1.4;ove
 h1,h2,h3{margin:0}
 
 /* ---------- Fondo propio de la app: degradado oscuro con blobs ---------- */
-.app{position:relative;width:100%;height:100vh;overflow:clip;isolation:isolate;display:flex;align-items:center;justify-content:center;
+.app{position:relative;width:100%;height:100vh;overflow-x:hidden;overflow-y:auto;isolation:isolate;
   background:radial-gradient(120% 90% at 0% 0%,#1a1440 0%,transparent 55%),radial-gradient(110% 90% at 100% 100%,#0b2a3a 0%,transparent 55%),var(--base)}
-.scene{position:absolute;inset:0;z-index:-1;pointer-events:none;overflow:clip}
+.scene{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:clip}
 .blob{position:absolute;border-radius:50%;filter:blur(36px);opacity:.55}
 .b1{width:clamp(340px,32vw,720px);aspect-ratio:1;left:-4%;top:6%;background:#6f55ff;animation:drift1 26s ease-in-out infinite alternate}
 .b2{width:clamp(300px,28vw,620px);aspect-ratio:1;right:4%;top:-12%;background:#1fb6cc;animation:drift2 32s ease-in-out infinite alternate}
@@ -57,20 +57,29 @@ html.translucent .scene{display:none}
   border:1px solid var(--edge);border-radius:var(--r);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -1px 0 rgba(0,0,0,.25),0 10px 30px rgba(0,0,0,.35)}
 
-.layout{position:relative;width:100%;max-width:1240px;max-height:100%;padding:12px 14px;display:grid;grid-template-rows:auto minmax(0,1fr);gap:10px}
+/* La página ocupa toda la ventana (sin tope de ancho, sin centrar, sin escalar). La propia .app es la
+   zona que se desplaza si el contenido no cabe; nunca hay desplazamiento horizontal. */
+.layout{position:relative;width:100%;min-height:100%;padding:10px 12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
 
-/* Barra superior (toolbar de vidrio en cápsula) */
-.toolbar{display:flex;align-items:center;gap:10px;padding:6px 8px 6px 16px;border-radius:999px;min-width:0;overflow:hidden}
-.toolbar>*{flex:none}
+/* Barra superior (vidrio). Celular: rejilla de 2 filas (marca, estado, Atajos, Iniciar / medidores). */
+.toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:6px 8px 6px 14px;border-radius:22px;min-width:0;flex:none}
+.toolbar .actions{display:contents}
 .brand{flex:none;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:.2px;white-space:nowrap}
 .brand svg{flex:none}
-.status{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);font-size:12.5px;font-weight:600;white-space:nowrap;min-width:0;max-width:300px;flex:0 1 auto;overflow:hidden}
+.status{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);font-size:12.5px;font-weight:600;white-space:nowrap;min-width:0;max-width:min(300px,100%);flex:0 1 auto;overflow:hidden;justify-self:start}
 .status .status-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .status .dot{width:9px;height:9px;border-radius:50%;background:#8b93a3;flex:none}
 .status.on{color:#c6f6de}.status.on .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .status.bp{color:#ffe2ad}.status.bp .dot{background:var(--warn);box-shadow:0 0 8px var(--warn)}
 .status.err{color:#ffd0d3;background:rgba(255,80,90,.16);border-color:rgba(255,120,128,.4)}.status.err .dot{background:var(--danger);border-radius:1px;transform:rotate(45deg)}
-.meters{display:grid;grid-template-columns:auto 70px 46px auto 70px 46px;gap:6px;align-items:center;font-size:12px;color:var(--muted);margin-left:auto}
+.meters{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--muted);min-width:0;grid-column:1/-1;grid-row:2;padding:0 4px 2px 0}
+.mtr{display:grid;grid-template-columns:auto minmax(0,1fr) 44px;gap:6px;align-items:center;flex:1 1 0;min-width:0}
+.hk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.hk-btn svg{flex:none}
+/* Celular: Atajos como botón de icono (el texto queda para lectores de pantalla). */
+.hk-btn{width:36px;min-height:36px;padding:0}
+.hk-btn .hk-text{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+#run{padding:7px 14px}
 .meters .db{text-align:right;font-variant-numeric:tabular-nums;color:var(--faint)}
 .meter{position:relative;height:8px;border-radius:999px;background:rgba(0,0,0,.35);overflow:hidden;box-shadow:inset 0 1px 2px rgba(0,0,0,.5),0 0 0 1px rgba(255,255,255,.12)}
 .meter .fill{position:absolute;inset:0 auto 0 0;width:var(--v,0%);border-radius:999px;background:linear-gradient(90deg,#39c98b,#8be06a 70%,#ffc35a);transition:width .08s linear}
@@ -92,16 +101,19 @@ html.translucent .scene{display:none}
 kbd{font-family:Consolas,"Cascadia Mono",monospace;font-size:11.5px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.22);border-bottom-width:2px;border-radius:6px;padding:1px 6px;color:#e6e9f0;white-space:nowrap}
 kbd.none{font-family:inherit;color:var(--faint);border-style:dashed}
 
-/* Cuerpo: columna izquierda (dispositivos + BYPASS) y derecha (presets + ajustes) */
-.body{display:grid;grid-template-columns:clamp(280px,27vw,360px) minmax(0,1fr);gap:12px;min-height:0;align-items:start}
-.body>.col{max-height:100%}
-.col{display:flex;flex-direction:column;gap:12px;min-height:0;min-width:0;overflow-x:hidden;overflow-y:auto}
-.col>*,.card>*,.field>*{min-width:0}
-/* Margen interno para que la sombra de las tarjetas no se corte en seco al borde de la columna. */
-.body>.col{padding:0 6px 12px;margin:0 -6px}
+/* Pestañas (sólo Celular): control segmentado */
+.tabs{display:flex;gap:4px;padding:4px;border-radius:999px;background:var(--glass);border:1px solid var(--edge);flex:none;min-width:0}
+.tab{flex:1 1 0;min-width:0;font:inherit;font-size:13.5px;font-weight:600;color:var(--muted);background:transparent;border:0;border-radius:999px;padding:6px 10px;min-height:34px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background-color .15s,color .15s}
+.tab:hover{color:var(--text);background:var(--fill)}
+.tab[aria-selected=true]{color:#fff;background:linear-gradient(180deg,#3654d8,#2c47c4);box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 0 0 1px rgba(190,205,255,.6)}
+
+/* Cuerpo. Celular: una sola columna; se ve sólo la pestaña elegida (data-tab en .body). */
+.body{display:flex;flex-direction:column;gap:10px;min-width:0;flex:1 0 auto}
+.panel,.right{display:flex;flex-direction:column;gap:10px;min-width:0}
+.body[data-tab=fx] .panel-dev,.body[data-tab=dev] .panel-fx{display:none}
+.body>*,.panel>*,.right>*,.card>*,.field>*{min-width:0}
 .card{padding:12px 16px;display:flex;flex-direction:column;gap:8px;flex:none}
-.col.left{gap:8px}
-.col.left .card{gap:5px;padding:9px 14px 8px}
+.panel-dev .card{gap:5px;padding:9px 14px 8px}
 .card-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 h2{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.9px;color:var(--muted)}
 .field{display:flex;flex-direction:column;gap:3px;min-width:0}
@@ -134,7 +146,7 @@ select[aria-invalid=true]{border-color:var(--danger);color:#ffd0d3;background:rg
 .blk strong{color:var(--text);font-variant-numeric:tabular-nums}
 
 /* BYPASS: vidrio tintado ámbar (tinte sólo por prominencia) */
-.bypass{font:inherit;width:100%;flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t s" "sub k";align-items:center;gap:3px 8px;text-align:left;padding:9px 14px;cursor:pointer;color:var(--text);
+.bypass{font:inherit;width:100%;flex:none;display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"t s sw" "sub k sw";align-items:center;gap:3px 8px;text-align:left;padding:9px 14px;cursor:pointer;color:var(--text);
   border-radius:20px;border:1px solid rgba(255,200,110,.55);
   background:radial-gradient(200px 90px at var(--mx) var(--my),rgba(255,220,150,.20),transparent 70%),linear-gradient(180deg,rgba(255,255,255,.10),rgba(255,255,255,0) 45%),rgba(40,28,8,.70);
   transition:transform .2s cubic-bezier(.3,1.4,.5,1),background-color .15s}
@@ -144,6 +156,10 @@ select[aria-invalid=true]{border-color:var(--danger);color:#ffd0d3;background:rg
 .bp-state{grid-area:s;align-self:center;font-size:11.5px;font-weight:700;padding:3px 10px;border-radius:999px;background:rgba(0,0,0,.4);color:#f0e6d2;border:1px solid rgba(255,255,255,.18)}
 .bp-sub{grid-area:sub;font-size:12.5px;color:#f1dfba;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .bypass kbd{grid-area:k;justify-self:end}
+.bp-switch{grid-area:sw;align-self:center;width:42px;height:24px;border-radius:999px;background:rgba(0,0,0,.38);position:relative;border:1px solid rgba(255,255,255,.4);transition:background-color .2s}
+.bp-switch::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:linear-gradient(180deg,#fff,#d6dae4);box-shadow:0 1px 3px rgba(0,0,0,.5);transition:left .22s cubic-bezier(.3,1.4,.5,1)}
+.bypass[aria-pressed=true] .bp-switch{background:#1b1300;border-color:#1b1300}
+.bypass[aria-pressed=true] .bp-switch::after{left:20px;background:linear-gradient(180deg,#ffe6b0,#ffd27a)}
 .bypass[aria-pressed=true]{background:radial-gradient(200px 90px at var(--mx) var(--my),rgba(255,255,255,.45),transparent 70%),linear-gradient(180deg,#ffd27a,#f2a623);border-color:#ffe6b0;color:#1b1300;box-shadow:0 0 0 1px rgba(255,220,150,.5),0 10px 34px rgba(242,166,35,.35)}
 .bypass[aria-pressed=true] .bp-title{color:#1b1300}
 .bypass[aria-pressed=true] .bp-sub{color:#2a1f00}
@@ -164,7 +180,7 @@ select[aria-invalid=true]{border-color:var(--danger);color:#ffd0d3;background:rg
 @keyframes toast-in{from{opacity:0;transform:translate(-50%,8px)}}
 
 /* Presets: un solo grupo de vidrio con botones translúcidos (sin blur anidado) */
-.grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.presets{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
 .preset{font:inherit;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:60px;padding:7px 10px 7px 11px;border-radius:16px;border:1px solid rgba(255,255,255,.14);color:var(--text);cursor:pointer;text-align:left;position:relative;min-width:0;
   background:radial-gradient(140px 70px at var(--mx) var(--my),rgba(255,255,255,.10),transparent 70%),rgba(0,0,0,.30);
   transition:transform .2s cubic-bezier(.3,1.4,.5,1),border-color .15s,background-color .15s}
@@ -180,7 +196,7 @@ body.is-bypass .preset[aria-pressed=true]{background:rgba(80,100,240,.22);border
 
 /* Ajustes del preset */
 #paramsTitle{font-size:15px;font-weight:700;color:var(--text);text-transform:none;letter-spacing:0}
-#params{display:grid;grid-template-columns:1fr 1fr;gap:6px 26px}
+#params{display:grid;grid-template-columns:minmax(0,1fr);gap:8px 26px}
 .param .ph{display:flex;justify-content:space-between;align-items:baseline}
 .param label{font-weight:600}
 .param output{font-weight:700;font-variant-numeric:tabular-nums;font-size:15px}
@@ -191,7 +207,7 @@ input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:999px;
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:22px;height:22px;border-radius:50%;margin-top:-7px;border:1px solid rgba(255,255,255,.9);background:radial-gradient(circle at 35% 30%,#fff,#dfe4f2 60%,#b9c2da);box-shadow:0 2px 6px rgba(0,0,0,.5);transition:transform .18s cubic-bezier(.3,1.4,.5,1)}
 input[type=range]:active::-webkit-slider-thumb{transform:scale(1.18)}
 .bypass-note{margin:0;font-size:12.5px;color:#ffd58a}
-.foot{margin:auto 0 0;font-size:12px;color:var(--muted);padding:2px 6px;display:flex;gap:7px;align-items:center;flex:none;min-width:0;cursor:help}
+.foot{margin:0;font-size:12px;color:var(--muted);padding:2px 6px;display:flex;gap:7px;align-items:center;flex:none;min-width:0;cursor:help}
 .foot span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .foot svg{flex:none}
 
@@ -211,28 +227,58 @@ dialog::backdrop{background:rgba(5,6,12,.45);-webkit-backdrop-filter:blur(6px);b
 #hkMsg{margin:0;font-size:12.5px;color:var(--muted);min-height:1.2em}
 #hkMsg.err{color:#ffc2c6}
 
-/* ---------- Ventanas pequeñas: en vez de recortar, todo el contenido se desplaza ---------- */
-@media (max-width:899px){
-  .meters{grid-template-columns:auto 56px auto 56px}
-  .meters .db{display:none}
-}
-@media (max-height:599px),(max-width:759px){
-  .app{overflow-x:hidden;overflow-y:auto}
-  .app{display:block}
-  .layout{max-height:none;margin:0 auto;grid-template-rows:auto auto}
-  .col{overflow:visible}
-}
-@media (max-width:759px){
-  .body{grid-template-columns:minmax(0,1fr)}
-  .toolbar{flex-wrap:wrap;border-radius:22px;padding:6px 8px 6px 14px}
-  .meters{order:5;flex:1 1 100%;margin-left:0;grid-template-columns:auto minmax(0,1fr) auto minmax(0,1fr)}
-  #openHk{margin-left:auto}
-  .grid4{grid-template-columns:repeat(2,minmax(0,1fr))}
-  #params{grid-template-columns:minmax(0,1fr)}
+/* ---------- Tablet (640-1099 px): dos columnas ----------
+   Izquierda fija: Dispositivos, BYPASS y aviso de bandeja. Derecha: Presets (2 x 4) y Ajustes (2 x 2).
+   Los paneles de pestaña se "disuelven" (display:contents) para colocar sus tarjetas en la rejilla. */
+@media (min-width:640px){
+  .layout{padding:12px 14px 14px}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px 10px}
+  .toolbar .actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex:1 1 auto;min-width:0;flex-wrap:wrap}
+  .meters{grid-column:auto;grid-row:auto;padding:0;flex:0 1 auto}
+  .mtr{grid-template-columns:auto minmax(40px,80px) 44px;flex:0 1 auto}
+  .hk-btn{width:auto;min-height:30px;padding:4px 12px}
+  .hk-btn svg{display:none}
+  .hk-btn .hk-text{position:static;width:auto;height:auto;overflow:visible;clip:auto}
+  #run{padding:7px 16px}
+  .tabs{display:none}
+  .body{display:grid;grid-template-columns:clamp(280px,34vw,330px) minmax(0,1fr);grid-template-rows:auto auto auto auto minmax(0,1fr);column-gap:12px;row-gap:0;align-items:start}
+  .body .panel,.body[data-tab] .panel{display:contents}
+  .banner{grid-column:1/-1;grid-row:1;margin-bottom:12px}
+  .panel-dev>.card{grid-column:1;grid-row:2;margin-bottom:10px}
+  .bypass{grid-column:1;grid-row:3;margin-bottom:8px;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"t s" "sub k"}
+  .bp-switch{display:none}
+  .foot{grid-column:1;grid-row:4}
+  .right{grid-column:2;grid-row:2/-1;min-height:0}
+  #params{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 
-/* Ventanas grandes (p. ej. maximizada): el contenido sigue centrado con tope de ancho y crece un poco
-   en escala, en lugar de estirar tarjetas o dejar la columna izquierda angosta. */
-@media (min-width:1400px) and (min-height:820px){.layout{zoom:1.15}}
-@media (min-width:1700px) and (min-height:950px){.layout{zoom:1.3}}
+/* ---------- Pantalla máxima (>= 1100 px): abarca toda la ventana ----------
+   Barra a todo el ancho; columna izquierda más ancha; presets en tarjetas anchas (2 x 4) y la tarjeta
+   Ajustes se estira hasta el borde inferior con un slider por fila (se desplaza por dentro si falta alto). */
+@media (min-width:1100px){
+  .layout{padding:16px 20px 18px;gap:12px}
+  .toolbar{flex-wrap:nowrap;border-radius:999px;padding:6px 8px 6px 18px}
+  .toolbar .actions{flex-wrap:nowrap;gap:12px}
+  .meters{gap:16px}
+  .mtr{grid-template-columns:auto minmax(60px,110px) 46px}
+  .body{grid-template-columns:clamp(340px,24vw,480px) minmax(0,1fr);column-gap:16px}
+  .panel-dev>.card{margin-bottom:12px}
+  .bypass{margin-bottom:12px}
+  .foot{padding:9px 14px;border-radius:14px;background:var(--glass);border:1px solid var(--edge)}
+  .right{align-self:stretch;gap:12px}
+  .presets{gap:9px}
+  .preset{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"l k" "d k";align-items:center;column-gap:14px;min-height:62px;padding:9px 42px 9px 16px}
+  .preset .pl{grid-area:l}
+  .preset .pd{grid-area:d}
+  .preset kbd{grid-area:k;margin:0}
+  .preset[aria-pressed=true]::after{bottom:auto;top:calc(50% - 5px)}
+  #paramsCard{flex:1;min-height:0;overflow-y:auto}
+  #params{grid-template-columns:minmax(0,1fr);gap:16px;align-content:start}
+}
+/* Con alto suficiente, la página cabe exacta en la ventana y Ajustes llena el espacio restante. */
+@media (min-width:1100px) and (min-height:600px){
+  .layout{height:100%}
+  .body{flex:1 1 0;min-height:0}
+  #paramsCard{min-height:150px}
+}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}.btn:hover,.preset:hover,.bypass:hover{transform:none}}

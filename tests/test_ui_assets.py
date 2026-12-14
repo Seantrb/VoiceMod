@@ -204,7 +204,86 @@ def test_selects_and_status_truncate_instead_of_overflowing() -> None:
     assert ".title =" in js   # nombre completo en el tooltip (selects y estado)
 
 
-def test_responsive_layout_for_small_windows() -> None:
-    css = _css()
-    assert re.search(r"@media[^{]*max-width:\s*759px", css)
-    assert re.search(r"@media[^{]*max-height:\s*599px", css)
+# --- Diseño por ancho de ventana: Celular (< 640), Tablet (640-1099) y Pantalla máxima (>= 1100) -----
+
+NARROW_QUERY = "(max-width:639.98px)"
+WIDE_QUERY = "(min-width:1100px)"
+
+
+def _css_rules(css: str) -> list[tuple[str, str, str]]:
+    """(media, selector, declaraciones) de cada regla; media es '' fuera de @media."""
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    rules: list[tuple[str, str, str]] = []
+    stack: list[str] = []
+    for match in re.finditer(r"([^{}]*)([{}])", css):
+        head, brace = match.group(1).strip(), match.group(2)
+        if brace == "{":
+            stack.append(head)
+        elif stack:
+            selector = stack.pop()
+            if not selector.startswith("@"):
+                media = " ".join(s for s in stack if s.startswith("@"))
+                rules.append((media, selector, head))
+    return rules
+
+
+def test_breakpoints_are_driven_by_window_width() -> None:
+    css = _css().replace(" ", "")
+    assert "@media(min-width:640px)" in css, "falta el punto de quiebre Tablet"
+    assert "@media" + WIDE_QUERY in css, "falta el punto de quiebre Pantalla máxima"
+    # El JS de las pestañas usa la misma consulta que el CSS del modo Celular.
+    assert NARROW_QUERY in _js_sources().replace(" ", "")
+
+
+def test_main_layout_is_not_capped_centered_or_scaled() -> None:
+    """En ventanas grandes el contenido abarca toda la ventana: sin tope de ancho ni escala."""
+    for media, selector, decls in _css_rules(_css()):
+        if not re.search(r"(^|[\s,>])\.(layout|body|app)\b", selector):
+            continue
+        compact = decls.replace(" ", "")
+        assert "zoom:" not in compact, f"{media} {selector}: zoom"
+        assert not re.search(r"(^|;)transform:(?!none)", compact), f"{media} {selector}: transform"
+        assert "scale" not in compact, f"{media} {selector}: scale"
+        assert not re.search(r"(^|;)max-width:(?!none|100%)", compact), f"{media} {selector}: max-width"
+        assert "margin:0auto" not in compact, f"{media} {selector}: centrado"
+    css = _css().replace(" ", "")
+    assert "zoom:" not in css
+
+
+def test_ajustes_card_fills_the_window_height_on_wide() -> None:
+    wide = [(sel, d.replace(" ", "")) for media, sel, d in _css_rules(_css())
+            if WIDE_QUERY in media.replace(" ", "")]
+    assert any("#paramsCard" in sel and "flex:1" in d for sel, d in wide), "Ajustes no se estira en ancho"
+    assert any("#params" in sel and "grid-template-columns:minmax(0,1fr)" in d for sel, d in wide)
+
+
+class _TabCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_role: dict[str, list[dict[str, str | None]]] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        data = dict(attrs)
+        role = data.get("role")
+        if role:
+            self.by_role.setdefault(role, []).append(data)
+
+
+def test_narrow_tabs_have_accessible_markup() -> None:
+    tabs = _TabCollector()
+    tabs.feed(INDEX.read_text(encoding="utf-8"))
+    assert len(tabs.by_role.get("tablist", [])) == 1
+    tab_list = tabs.by_role.get("tab", [])
+    panels = {p.get("id"): p for p in tabs.by_role.get("tabpanel", [])}
+    assert len(tab_list) == 2 and len(panels) == 2
+    labels = {t.get("id") for t in tab_list}
+    assert sum(t.get("aria-selected") == "true" for t in tab_list) == 1
+    for tab in tab_list:
+        assert tab.get("aria-controls") in panels, tab
+        assert tab.get("tabindex") == ("0" if tab.get("aria-selected") == "true" else "-1")
+        assert panels[tab.get("aria-controls")].get("aria-labelledby") in labels
+    page = INDEX.read_text(encoding="utf-8")
+    assert ">Efectos y Ajustes<" in page and ">Dispositivos<" in page
+    js = _js_sources()
+    for key in ("ArrowLeft", "ArrowRight", "Home", "End", "aria-selected"):
+        assert key in js, key

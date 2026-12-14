@@ -56,9 +56,17 @@ lives in `src/voicemod/ui/` and only uses local files):
   **Reintentar** (retry) button. A failed action shows its reason for a few seconds at the bottom.
 - Animations are disabled when Windows asks for reduced motion; everything is keyboard-reachable
   with a visible focus ring.
-- Layout: at the default size (900x640) everything fits without scrolling. Smaller windows stack the
-  columns and scroll the whole content; large or maximized windows keep the content centered (max
-  ~1240 px wide, slightly scaled up) instead of stretching the cards.
+- Layout follows the window width (no horizontal scrolling at any size):
+  - **Narrow** (< 640 px): the top bar keeps VoiceMod, the status, **Atajos** (keyboard icon) and
+    **Iniciar / Detener**, with the meters below; two tabs, **Efectos y Ajustes** (BYPASS with a
+    switch, presets in 2 columns, sliders stacked) and **Dispositivos** (devices and options), switch
+    with a click or the arrow keys. The page scrolls vertically if needed.
+  - **Medium** (640-1099 px, e.g. the default 900x640): left column with Dispositivos, BYPASS and the
+    tray hint; right column with the presets (2 x 4) and Ajustes (2 x 2). The page scrolls
+    vertically if it does not fit.
+  - **Wide / maximized** (>= 1100 px): the content spans the whole window (no width cap, no scaling);
+    wider left column, wide preset cards (2 x 4) and the Ajustes card stretches to the bottom with one
+    full-width slider per row (it scrolls inside if the window is short).
 
 - **Closing the window hides it to the tray** (notification area); the audio keeps running. The tray
   icon menu has **Mostrar** (show the window), **Bypass** (toggle normal voice) and **Salir** (stop

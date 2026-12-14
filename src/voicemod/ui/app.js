@@ -533,9 +533,63 @@ document.addEventListener("keydown", (e) => {
   if (combo) saveCapture(combo);
 }, true);
 
+// ---------- pestañas (sólo en ventanas angostas, modo Celular) ----------
+
+// Debe coincidir con el CSS: por debajo de 640 px de ancho la página usa pestañas.
+const NARROW_QUERY = "(max-width:639.98px)";
+const narrowMedia = window.matchMedia(NARROW_QUERY);
+
+function tabs() { return $$('.tabs [role="tab"]'); }
+
+// Muestra la pestaña pedida ('fx' o 'dev'). El CSS oculta la otra sección según data-tab.
+function selectTab(tab, focus = false) {
+  for (const t of tabs()) {
+    const on = t === tab;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+  }
+  $("#body").dataset.tab = tab.id === "tabDev" ? "dev" : "fx";
+  if (focus) tab.focus();
+}
+
+// En Tablet / Pantalla máxima no hay pestañas: ambas secciones se ven y dejan de ser tabpanel.
+function syncTabsMode() {
+  const narrow = narrowMedia.matches;
+  for (const t of tabs()) {
+    const panel = document.getElementById(t.getAttribute("aria-controls"));
+    if (narrow) {
+      panel.setAttribute("role", "tabpanel");
+      panel.setAttribute("aria-labelledby", t.id);
+    } else {
+      panel.removeAttribute("role");
+      panel.removeAttribute("aria-labelledby");
+    }
+  }
+}
+
+function wireTabs() {
+  for (const t of tabs()) t.addEventListener("click", () => selectTab(t));
+  $(".tabs").addEventListener("keydown", (e) => {
+    const list = tabs();
+    const i = list.indexOf(document.activeElement);
+    if (i < 0) return;
+    let next = null;
+    if (e.key === "ArrowRight") next = list[(i + 1) % list.length];
+    else if (e.key === "ArrowLeft") next = list[(i - 1 + list.length) % list.length];
+    else if (e.key === "Home") next = list[0];
+    else if (e.key === "End") next = list[list.length - 1];
+    if (!next) return;
+    e.preventDefault();
+    selectTab(next, true);
+  });
+  narrowMedia.addEventListener("change", syncTabsMode);
+  syncTabsMode();
+}
+
 // ---------- conexión de eventos ----------
 
 function wire() {
+  wireTabs();
   $("#run").addEventListener("click", toggleRun);
   $("#retry").addEventListener("click", retry);
   $("#bypass").addEventListener("click", toggleBypass);

@@ -266,3 +266,31 @@ def test_failing_reset_abandons_chain_but_next_request_is_consumed() -> None:
     assert switcher.failed_switches == 1
     switcher.request(good)
     assert np.allclose(_run(switcher, 10)[-BLOCK:], -0.5)
+
+
+# --- bloque vacío (#15) -------------------------------------------------------------------
+
+
+def test_empty_block_returns_empty_and_does_not_advance_fade_or_consume_request() -> None:
+    from voicemod.effects import build_preset
+
+    loud = np.random.default_rng(4).uniform(-0.9, 0.9, BLOCK).astype(np.float32)
+    empty = np.zeros(0, dtype=np.float32)
+    switchers = [ChainSwitcher(build_preset("femenina", {"aire": 100.0}, SR, BLOCK), SR, BLOCK) for _ in range(2)]
+    for switcher in switchers:
+        for _ in range(6):
+            switcher.process(loud)
+        switcher.request(build_preset("robot", None, SR, BLOCK))
+    test, twin = switchers
+    assert len(test.process(empty)) == 0  # con un pedido pendiente
+    outs = []
+    for switcher in switchers:
+        outs.append(np.concatenate([switcher.process(loud).copy() for _ in range(2)]))
+    assert len(test.process(empty)) == 0  # en mitad del fade
+    outs[0] = np.concatenate([outs[0], *[test.process(loud).copy() for _ in range(8)]])
+    outs[1] = np.concatenate([outs[1], *[twin.process(loud).copy() for _ in range(8)]])
+    assert np.array_equal(outs[0], outs[1])
+    test.set_bypass(True)
+    for _ in range(10):
+        test.process(loud)
+    assert len(test.process(empty)) == 0  # cadena vacía (bypass)

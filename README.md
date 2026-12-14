@@ -94,7 +94,14 @@ Try it: `python -m voicemod --preset femenina --yes`, speak, then press `+`/`-` 
 
 Every change crossfades over ~30 ms (no clicks, no audio gap) and is logged. If a change cannot
 be applied (the new effect fails to build or to run, or the config cannot be saved), a warning is
-logged and the current effect keeps playing; the session never stops because of a hotkey.
+logged and the current effect keeps playing; the session never stops because of a hotkey. If the
+new effect fails while running, the previous preset (and bypass state) is restored: `+`/`-` step
+that preset again and it is what gets saved for the next start.
+
+The pitch presets (`grave`, `aguda`, `demonio`, `ardilla`, `femenina`) include a fixed level
+compensation so that, with default parameters, speech comes out at about the same loudness as it
+goes in (within ±1.5 dB on a synthetic speech test signal). Other parameter values can still be
+somewhat louder or quieter; there is no automatic gain control.
 
 In Discord: *User Settings → Voice & Video → Input Device → CABLE Output (VB-Audio Virtual Cable)*.
 

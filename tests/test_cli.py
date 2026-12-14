@@ -86,7 +86,8 @@ class FakeEngine:
 
     def set_chain(self, chain: object) -> None:
         self.chains.append(chain)
-        if self.fail_next_switch:  # simula que el hilo de audio descartó la cadena nueva
+        if self.fail_next_switch:  # simula que el hilo de audio descartó la cadena nueva (una vez)
+            self.fail_next_switch = False
             self.failed_switches += 1
 
     def set_bypass(self, enabled: bool) -> None:
@@ -260,6 +261,79 @@ def test_failed_switch_on_audio_thread_is_logged(
     out = capsys.readouterr().out
     assert "No se pudo aplicar el cambio de efecto" in out
     out.encode("cp1252")
+
+
+def _fail_on_next_switch(fake_engine: type[FakeEngine], keys: list[str]) -> ScriptedKeys:
+    fake_engine.instances[0].fail_next_switch = True
+    return ScriptedKeys(keys)
+
+
+def test_failed_switch_restores_previous_preset_state_and_config(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    saved: list[dict[str, object]] = []
+    real_save = cli.save_config
+
+    def spy_save(cfg: object, path: object = None) -> None:
+        real_save(cfg)
+        saved.append(_config(tmp_path))
+
+    monkeypatch.setattr(cli, "save_config", spy_save)
+    monkeypatch.setattr(cli, "KeyReader", lambda: _fail_on_next_switch(fake_engine, ["3", "x"]))
+    assert cli.main(["--yes", "--preset", "grave", "--param", "semitonos=-6"]) == 0
+    engine = fake_engine.instances[0]
+    out = capsys.readouterr().out
+    assert "No se pudo aplicar el cambio de efecto: Robot" in out
+    assert "se vuelve a Preset: Grave (semitonos=-6 st)" in out
+    out.encode("cp1252")
+    # Se vuelve a pedir la cadena que sigue sonando (la misma, sin reconstruirla).
+    assert engine.chains[-1] is engine.chains[0]
+    assert saved[-1]["preset"] == "grave" and saved[-1]["preset_params"] == {"semitonos": -6.0}
+    assert saved[-2]["preset"] == "robot"  # el pedido fallido se había guardado antes de fallar
+
+
+def test_after_failed_switch_plus_steps_the_previous_preset(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(cli, "KeyReader", lambda: _fail_on_next_switch(fake_engine, ["3", "+"]))
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    assert "Preset: Grave (semitonos=-4 st)" in capsys.readouterr().out
+    cfg = _config(tmp_path)
+    assert cfg["preset"] == "grave" and cfg["preset_params"] == {"semitonos": -4.0}
+
+
+def test_failed_switch_restores_bypass_state(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def keys() -> ScriptedKeys:
+        engine = fake_engine.instances[0]
+        real_set_chain = engine.set_chain
+
+        def set_chain(chain: object) -> None:
+            engine.fail_next_switch = len(engine.chains) == 1  # sólo falla la tecla 3
+            real_set_chain(chain)
+
+        engine.set_chain = set_chain  # type: ignore[method-assign]
+        return ScriptedKeys(["b", "3", "b"])
+
+    monkeypatch.setattr(cli, "KeyReader", keys)
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    engine = fake_engine.instances[0]
+    # b activa; 3 lo quita pero falla -> se restaura activado; el último b lo desactiva.
+    assert engine.bypass_calls == [True, False, True, False]
+    assert _config(tmp_path)["preset"] == "grave"
+
+
+def test_failed_switch_restores_pitch_mode(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(cli, "KeyReader", lambda: _fail_on_next_switch(fake_engine, ["3", "+"]))
+    assert cli.main(["--yes", "--pitch", "5"]) == 0
+    cfg = _config(tmp_path)
+    # '+' no hace nada en modo tono: la selección restaurada sigue siendo el tono de la Fase 1.
+    assert cfg["preset"] is None and cfg["pitch_semitones"] == 5
 
 
 def test_config_save_error_during_hotkey_does_not_end_session(

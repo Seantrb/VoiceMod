@@ -241,25 +241,36 @@ def _apply_action(
     engine: AudioEngine,
     sample_rate: int,
     blocksize: int,
-) -> tuple[VoiceSelection, bool]:
-    """Aplica una acción de teclado al motor (la cadena se construye aquí, fuera del callback)."""
+    chain: EffectChain,
+) -> tuple[VoiceSelection, bool, EffectChain]:
+    """Aplica una acción de teclado al motor (la cadena se construye aquí, fuera del callback).
+
+    Devuelve la selección, el bypass y la cadena de esa selección tal como quedan pedidos.
+    """
     if isinstance(action, BypassAction):
         engine.set_bypass(action.enabled)
         logger.info("Bypass: %s", "activado (voz normal)" if action.enabled else f"desactivado ({selection.describe()})")
-        return selection, action.enabled
+        return selection, action.enabled, chain
     new = VoiceSelection(action.slug, dict(action.params), selection.pitch)
     try:
-        chain = new.build_chain(sample_rate, blocksize)
+        new_chain = new.build_chain(sample_rate, blocksize)
     except Exception as exc:  # noqa: BLE001 - una tecla nunca debe cortar la sesión de audio
         logger.warning("No se pudo aplicar el preset %s: %s", PRESETS[action.slug].label, exc)
-        return selection, bypass
-    engine.set_chain(chain)
+        return selection, bypass, chain
+    engine.set_chain(new_chain)
     if bypass:
         # Elegir un preset quita el bypass: se quiere escuchar el efecto elegido.
         engine.set_bypass(False)
         logger.info("Bypass: desactivado")
     logger.info("%s", new.describe())
-    return new, False
+    return new, False, new_chain
+
+
+def _selection_name(selection: VoiceSelection) -> str:
+    """Nombre corto de lo que se intentó aplicar (para el aviso de un cambio fallido)."""
+    if selection.preset is None:
+        return f"tono {selection.pitch:+g} semitonos"
+    return PRESETS[selection.preset].label
 
 
 def _endpoint(device: DeviceInfo) -> Endpoint:
@@ -274,27 +285,48 @@ def _run_loop(
     engine: AudioEngine,
     reader: KeyReader,
     selection: VoiceSelection,
+    chain: EffectChain,
     sample_rate: int,
     blocksize: int,
     remember: Callable[[VoiceSelection], None],
 ) -> None:
-    """Bucle principal: atajos de teclado y vigilancia del audio hasta Ctrl+C o un corte."""
+    """Bucle principal: atajos de teclado y vigilancia del audio hasta Ctrl+C o un corte.
+
+    Si el hilo de audio abandona una cadena nueva (`failed_switches` sube), se vuelve a la
+    selección anterior: estado de las teclas, bypass y config quedan como antes del cambio.
+    """
     bypass = False
+    # Selección, bypass y cadena previos al último cambio aplicado (a los que se vuelve si falla).
+    previous = (selection, bypass, chain)
     failed_seen = engine.failed_switches
     while True:
         time.sleep(POLL_INTERVAL_S)
+        # Se revisa antes de leer teclas: el hilo de audio tuvo una vuelta entera para tomar el
+        # último pedido, así el fallo se atribuye a ese cambio y no a uno posterior.
+        if engine.failed_switches != failed_seen:
+            failed = selection
+            selection, bypass, chain = previous
+            # Volver a pedir la cadena anterior (la que sigue sonando: no hace nada en el audio)
+            # deja al motor con esa selección para el próximo bypass.
+            engine.set_chain(chain)
+            if bypass:
+                engine.set_bypass(True)
+            failed_seen = engine.failed_switches
+            logger.warning("No se pudo aplicar el cambio de efecto: %s (la cadena nueva falló en el audio); "
+                           "se vuelve a %s%s.", _selection_name(failed), selection.describe(),
+                           " con bypass activado" if bypass else "")
+            remember(selection)
         for key in reader.read_keys():
             action = handle_key(key, HotkeyState(selection.preset, selection.params, bypass))
             if action is None:
                 continue
-            selection, bypass = _apply_action(action, selection, bypass, engine, sample_rate, blocksize)
+            current = (selection, bypass, chain)
+            selection, bypass, chain = _apply_action(action, selection, bypass, engine, sample_rate, blocksize, chain)
+            if (selection, bypass, chain) != current:
+                previous = current
             logger.debug("Latencia estimada: %s", engine.latency_report().describe())
             if isinstance(action, PresetAction):
                 remember(selection)
-        if engine.failed_switches != failed_seen:
-            failed_seen = engine.failed_switches
-            logger.warning("No se pudo aplicar el cambio de efecto en el audio (la cadena nueva falló); "
-                           "sigue sonando el efecto anterior.")
         problem = engine.check_health()
         if problem:
             raise _AudioLost(problem)
@@ -384,7 +416,7 @@ def run(args: argparse.Namespace) -> int:
         remember(selection)
         logger.info("Procesando audio... pulsa Ctrl+C para salir.")
         logger.info(HOTKEYS_HELP)
-        _run_loop(engine, KeyReader(), selection, sample_rate, blocksize, remember)
+        _run_loop(engine, KeyReader(), selection, chain, sample_rate, blocksize, remember)
     except _AudioLost as exc:
         logger.error("%s", exc)
         return EXIT_AUDIO_ERROR

@@ -202,7 +202,8 @@ def test_latency_is_the_vocoder_latency_and_truthful() -> None:
     # Nada sale antes de la latencia declarada menos el frame (ventana Hann): la salida no se adelanta.
     click = np.zeros(SR // 2, dtype=np.float32)
     click[SR // 8:SR // 8 + 2000] = np.random.default_rng(2).uniform(-0.5, 0.5, 2000)
-    out = _run(chain, click)
+    # Se descuenta la compensación de nivel fija del preset (umbral referido al nivel sin ganancia).
+    out = _run(chain, click) / 10 ** (PRESETS["femenina"].makeup_db / 20)
     onset = int(np.flatnonzero(np.abs(out) > 1e-3)[0]) - SR // 8
     assert 0 <= onset <= chain.latency_samples
     _run(chain, np.zeros(SR // 4, dtype=np.float32))
@@ -227,7 +228,8 @@ def test_reset_clears_state() -> None:
 def test_aire_zero_equals_chain_without_breath_stage() -> None:
     params = resolve_params("femenina", {"aire": 0})
     without = EffectChain([st for st in PRESETS["femenina"].build(params, SR, BLOCK)
-                           if not isinstance(st, BreathStage)], max_block=BLOCK)
+                           if not isinstance(st, BreathStage)], max_block=BLOCK,
+                          makeup_db=PRESETS["femenina"].makeup_db)
     vowel = _vowel(0.5)
     assert np.array_equal(_run(build_preset("femenina", params, SR, BLOCK), vowel), _run(without, vowel))
 

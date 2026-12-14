@@ -284,12 +284,18 @@ class EffectChain:
     """Secuencia de etapas mono. Sin etapas, devuelve el bloque tal cual (bypass).
 
     Con `max_block`, la salida se recorta a [-1, 1] en un buffer preasignado (los presets lo usan
-    para que ninguna combinación de efectos sature la salida).
+    para que ninguna combinación de efectos sature la salida). `makeup_db` es una ganancia fija
+    aplicada justo antes de ese recorte (calibración de nivel del preset; sin compresor ni AGC).
     """
 
-    def __init__(self, stages: Sequence[Stage] = (), max_block: int | None = None) -> None:
+    def __init__(self, stages: Sequence[Stage] = (), max_block: int | None = None, makeup_db: float = 0.0) -> None:
         self._stages = tuple(stages)
         self._clip_out = np.zeros(max_block, dtype=np.float32) if max_block and self._stages else None
+        self._makeup = float(10.0 ** (makeup_db / 20.0))
+        # Buffers del limitador suave (sólo hacen falta si la compensación sube el nivel).
+        size = max_block if (max_block and self._makeup > 1.0) else 0
+        self._lim_abs = np.zeros(size, dtype=np.float32)
+        self._lim_mask = np.zeros(size, dtype=bool)
 
     @property
     def latency_samples(self) -> int:
@@ -307,9 +313,38 @@ class EffectChain:
             block = stage.process(block)
         if self._clip_out is not None:
             out = self._clip_out[: len(block)]
-            np.clip(block, -1.0, 1.0, out=out)
+            if self._makeup > 1.0:
+                np.multiply(block, self._makeup, out=out, casting="same_kind")
+                self._soft_limit(out)
+            elif self._makeup != 1.0:
+                np.multiply(block, self._makeup, out=out, casting="same_kind")
+                np.clip(out, -1.0, 1.0, out=out)
+            else:
+                np.clip(block, -1.0, 1.0, out=out)
             return out
         return block
+
+    # Por debajo de este nivel la señal pasa intacta; por encima se comprime con tanh hacia 1.
+    _KNEE = 0.7
+
+    def _soft_limit(self, out: np.ndarray) -> None:
+        """Limitador suave en el lugar: evita aplanar picos en ±1 cuando la compensación sube el nivel."""
+        n = len(out)
+        knee = self._KNEE
+        mag = self._lim_abs[:n]
+        mask = self._lim_mask[:n]
+        np.abs(out, out=mag)
+        np.greater(mag, knee, out=mask)
+        if not mask.any():
+            return
+        # |y| = knee + (1 - knee) * tanh((|x| - knee) / (1 - knee)), conservando el signo de x.
+        np.subtract(mag, knee, out=mag)
+        mag /= 1.0 - knee
+        np.tanh(mag, out=mag)
+        mag *= 1.0 - knee
+        mag += knee
+        np.copysign(mag, out, out=mag)
+        np.copyto(out, mag, where=mask)
 
 
 class RingModulator:
@@ -402,9 +437,9 @@ class BreathStage:
         self._rng.bit_generator.state = self._rng_state
 
     def process(self, block: np.ndarray) -> np.ndarray:
-        if self._amount == 0.0:
-            return block
         n = len(block)
+        if self._amount == 0.0 or n == 0:
+            return block  # bloque vacío: nada que medir ni sumar, el estado no cambia
         # Envolvente: RMS del bloque con ataque rápido y liberación lenta (coeficiente por bloque).
         rms = math.sqrt(float(np.dot(block, block)) / n) if n else 0.0
         tau = self._ATTACK_S if rms > self._env else self._RELEASE_S
@@ -529,6 +564,9 @@ class PresetSpec:
     label: str
     params: tuple[ParamSpec, ...]
     build: Callable[[Mapping[str, float], int, int], list[Stage]]
+    # Ganancia fija de compensación (dB) para que, con los parámetros por defecto, el nivel RMS de
+    # una señal tipo voz quede a ±1,5 dB del de entrada (ver `_MAKEUP_DB`).
+    makeup_db: float = 0.0
 
     def describe_params(self, params: Mapping[str, float]) -> str:
         """Texto tipo "frecuencia=80 Hz, intensidad=1" para los logs."""
@@ -636,24 +674,36 @@ def _build_femenina(p: Mapping[str, float], sr: int, max_block: int) -> list[Sta
 _SEMITONOS = "Semitonos"
 _INTENSIDAD = ParamSpec("intensidad", "Intensidad", 0.0, 1.0, 0.5, 0.1)
 
+# Compensación de nivel de los presets con cambio de tono/formantes (parámetros por defecto).
+# Medido con la señal tipo voz de tests/test_presets.py (vocales a 110/140/180 Hz por resonadores
+# + ráfagas de ruido rosado), RMS de salida respecto de entrada sin compensar: grave -0,87 dB,
+# aguda -3,04 dB, demonio +6,66 dB (la distorsión), ardilla -5,11 dB (el vocoder y el pasa-altos),
+# femenina -6,00 dB (vocoder con envolvente + recorte de 200-400 Hz). Con otros parámetros el
+# nivel puede variar algo: es una ganancia fija, no un control automático.
+_MAKEUP_DB = {"grave": 0.9, "aguda": 3.0, "demonio": -6.7, "ardilla": 5.1, "femenina": 6.0}
+
 # Registro ordenado: el orden define las teclas 1-8 de la consola (y los botones de la GUI).
 PRESETS: dict[str, PresetSpec] = {
     spec.slug: spec
     for spec in (
-        PresetSpec("grave", "Grave", (ParamSpec("semitonos", _SEMITONOS, -12, -1, -5, 1, "st"),), _build_grave),
-        PresetSpec("aguda", "Aguda", (ParamSpec("semitonos", _SEMITONOS, 1, 12, 4, 1, "st"),), _build_aguda),
+        PresetSpec("grave", "Grave", (ParamSpec("semitonos", _SEMITONOS, -12, -1, -5, 1, "st"),), _build_grave,
+                   makeup_db=_MAKEUP_DB["grave"]),
+        PresetSpec("aguda", "Aguda", (ParamSpec("semitonos", _SEMITONOS, 1, 12, 4, 1, "st"),), _build_aguda,
+                   makeup_db=_MAKEUP_DB["aguda"]),
         PresetSpec("robot", "Robot", (ParamSpec("frecuencia", "Frecuencia", 30, 200, 80, 10, "Hz"),
                                       ParamSpec("intensidad", "Intensidad", 0.0, 1.0, 1.0, 0.1)), _build_robot),
         PresetSpec("radio", "Radio/Teléfono", (_INTENSIDAD,), _build_radio),
         PresetSpec("eco", "Eco/Cueva", (ParamSpec("tamano", "Tamaño", 0.0, 1.0, 0.6, 0.1),
                                         ParamSpec("mezcla", "Mezcla", 0.0, 1.0, 0.4, 0.1)), _build_eco),
         PresetSpec("demonio", "Demonio", (ParamSpec("semitonos", _SEMITONOS, -12, -4, -7, 1, "st"),
-                                          _INTENSIDAD), _build_demonio),
-        PresetSpec("ardilla", "Ardilla", (ParamSpec("semitonos", _SEMITONOS, 6, 12, 9, 1, "st"),), _build_ardilla),
+                                          _INTENSIDAD), _build_demonio, makeup_db=_MAKEUP_DB["demonio"]),
+        PresetSpec("ardilla", "Ardilla", (ParamSpec("semitonos", _SEMITONOS, 6, 12, 9, 1, "st"),), _build_ardilla,
+                   makeup_db=_MAKEUP_DB["ardilla"]),
         PresetSpec("femenina", "Voz femenina", (ParamSpec("tono", "Tono", 3, 8, 5, 1, "st"),
                                                 ParamSpec("formantes", "Formantes", 0, 25, 15, 1, "%"),
                                                 ParamSpec("brillo", "Brillo", 0, 100, 50, 5),
-                                                ParamSpec("aire", "Aire", 0, 100, 20, 5)), _build_femenina),
+                                                ParamSpec("aire", "Aire", 0, 100, 20, 5)), _build_femenina,
+                   makeup_db=_MAKEUP_DB["femenina"]),
     )
 }
 
@@ -691,7 +741,9 @@ def resolve_params(slug: str, params: Mapping[str, float] | None = None) -> dict
 def build_preset(
     slug: str, params: Mapping[str, float] | None, sample_rate: int, max_block: int
 ) -> EffectChain:
-    """Construye la cadena de un preset (fuera del hilo de audio). Recorta la salida a [-1, 1]."""
+    """Construye la cadena de un preset (fuera del hilo de audio): etapas, compensación de nivel fija
+    y recorte final a [-1, 1]."""
     resolved = resolve_params(slug, params)
-    stages = PRESETS[slug].build(resolved, sample_rate, max_block)
-    return EffectChain(stages, max_block=max_block)
+    spec = PRESETS[slug]
+    stages = spec.build(resolved, sample_rate, max_block)
+    return EffectChain(stages, max_block=max_block, makeup_db=spec.makeup_db)

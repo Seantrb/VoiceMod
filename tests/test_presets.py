@@ -253,3 +253,82 @@ def test_pedalboard_stage_reset_keeps_known_latency() -> None:
     assert stage.latency_samples == measured  # no se acumula latencia extra tras el reset
     assert np.allclose(out[:delay], 0.0)
     assert np.allclose(out[delay:], signal[:-delay])
+
+
+# --- bloque vacío (#15) -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("slug", [s for s, _ in EXPECTED_PRESETS])
+def test_empty_block_after_loud_input_returns_empty_without_state_change(slug: str) -> None:
+    params = {"aire": 100.0} if slug == "femenina" else None  # compuerta del aire bien abierta
+    loud = np.random.default_rng(3).uniform(-0.9, 0.9, BLOCK * 8).astype(np.float32)
+    probe = _sine(300, 0.1)
+    chain = build_preset(slug, params, SR, BLOCK)
+    twin = build_preset(slug, params, SR, BLOCK)
+    _run(chain, loud)
+    _run(twin, loud)
+    empty = chain.process(np.zeros(0, dtype=np.float32))
+    assert len(empty) == 0
+    # El bloque vacío no cambia el estado: la cadena sigue igual que su gemela.
+    assert np.array_equal(_run(chain, probe), _run(twin, probe))
+
+
+# --- nivel de salida de los presets de tono/formantes (#4/#5) -----------------------------
+
+
+def _speech() -> np.ndarray:
+    """Señal tipo voz: vocales (tren de pulsos a 110/140/180 Hz por resonadores de formantes) con
+    envolvente silábica de 4 Hz, cada una seguida de una ráfaga de ruido rosado (fricativa)."""
+    rng = np.random.default_rng(7)
+    vowels = (((700, 90, 1.0), (1200, 110, 0.6), (2600, 160, 0.3)),
+              ((300, 60, 1.0), (2300, 120, 0.5), (3000, 180, 0.3)),
+              ((500, 80, 1.0), (900, 100, 0.7), (2500, 150, 0.3)))
+    t = np.arange(int(0.05 * SR)) / SR
+    parts = []
+    for f0, formants in zip((110.0, 140.0, 180.0), vowels):
+        pulses = np.zeros(SR)
+        pulses[:: int(round(SR / f0))] = 1.0
+        ir = sum(g * np.exp(-np.pi * bw * t) * np.sin(2 * np.pi * f * t) for f, bw, g in formants)
+        vowel = np.convolve(pulses, ir)[:SR]
+        vowel *= 0.15 / np.sqrt(np.mean(vowel**2))
+        parts.append(vowel * (0.55 - 0.45 * np.cos(2 * np.pi * 4 * np.arange(SR) / SR)))
+        white = rng.standard_normal(int(0.15 * SR))
+        spec = np.fft.rfft(white)
+        freqs = np.fft.rfftfreq(len(white), 1 / SR)
+        spec[0] = 0.0
+        spec[1:] /= np.sqrt(freqs[1:])
+        pink = np.fft.irfft(spec, len(white))
+        parts.append(pink * 0.05 / np.sqrt(np.mean(pink**2)))
+    return np.concatenate(parts).astype(np.float32)
+
+
+def _level_change_db(slug: str, params: dict[str, float] | None = None) -> float:
+    """RMS de largo plazo de la salida respecto de la entrada (alineadas por la latencia), en dB."""
+    speech = _speech()
+    chain = build_preset(slug, params, SR, BLOCK)
+    out = _run(chain, speech)
+    lat = chain.latency_samples
+    rms_out = np.sqrt(np.mean(out[lat:].astype(np.float64) ** 2))
+    rms_in = np.sqrt(np.mean(speech[: len(speech) - lat].astype(np.float64) ** 2))
+    return float(20 * np.log10(rms_out / rms_in))
+
+
+@pytest.mark.parametrize(
+    ("slug", "params"),
+    [("grave", None), ("aguda", None), ("demonio", None), ("ardilla", None), ("femenina", None),
+     ("femenina", {"aire": 0.0})],
+)
+def test_pitch_presets_keep_speech_level_within_1_5_db(slug: str, params: dict[str, float] | None) -> None:
+    assert abs(_level_change_db(slug, params)) <= 1.5
+
+
+@pytest.mark.parametrize("slug", ["aguda", "ardilla", "femenina"])
+def test_makeup_gain_soft_limits_loud_peaks_instead_of_hard_clipping(slug: str) -> None:
+    """Con ganancia de compensación > 0 dB, los picos fuertes se limitan suavemente (sin aplanarse en ±1)."""
+    chain = build_preset(slug, None, 48000, 256)
+    t = np.arange(48000) / 48000
+    loud = (0.9 * np.sin(2 * np.pi * 180 * t)).astype(np.float32)
+    out = np.concatenate([chain.process(loud[i:i + 256]).copy() for i in range(0, len(loud), 256)])
+    assert np.all(np.isfinite(out))
+    assert np.max(np.abs(out)) < 1.0
+    assert np.count_nonzero(np.abs(out) >= 0.999) == 0

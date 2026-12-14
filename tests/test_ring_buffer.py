@@ -123,3 +123,16 @@ def test_wraparound_keeps_continuity() -> None:
         ring.write(np.arange(start, start + 3, dtype=np.float32))
         ring.read_into(out)
         assert out.tolist() == [start, start + 1, start + 2]
+
+
+def test_reset_empties_buffer_counters_and_restarts_priming() -> None:
+    ring = RingBuffer(capacity=8, target=2, high_water=6)
+    out = np.zeros(4, dtype=np.float32)
+    ring.write(np.array([1, 2, 3], dtype=np.float32))
+    assert ring.read_into(out) == 3  # underrun
+    ring.write(np.arange(1, 8, dtype=np.float32))  # high-water: overrun
+    assert ring.overruns == 1 and ring.underruns == 1
+    ring.reset()
+    assert (ring.available, ring.underruns, ring.overruns) == (0, 0, 0)
+    ring.write(np.array([9], dtype=np.float32))
+    assert ring.read_into(out[:2]) == 0  # vuelve a esperar el nivel objetivo

@@ -48,6 +48,12 @@ class RingBuffer:
     - High-water: si se acumulan más de `high_water` muestras (deriva de reloj), se
       descartan las más viejas hasta volver a `target`, para acotar la latencia.
     - Si no cabe lo escrito (overrun), se descarta lo más viejo.
+
+    Medido con WASAPI (Microphone Array -> CABLE Input): los underruns ocasionales no son sólo de
+    arranque. Al arrancar, la salida pide 1-2 bloques de más justo tras el priming; en régimen, el
+    micrófono a veces se detiene ~35 ms y luego entrega de golpe (underrun seguido de overrun).
+    Esperar 1 bloque más sólo en el primer priming no los redujo de forma medible, y 2 bloques más
+    sí, pero dejaban el buffer ~2 bloques (~10 ms) más lleno en régimen: se descartó.
     """
 
     def __init__(self, capacity: int, target: int = 0, high_water: int | None = None) -> None:
@@ -59,12 +65,24 @@ class RingBuffer:
         self._capacity = capacity
         self._target = target
         self._high_water = capacity if high_water is None else min(high_water, capacity)
-        self._priming = target > 0
+        self._lock = threading.Lock()
         self._read = 0
         self._available = 0
-        self._lock = threading.Lock()
+        self._priming = target > 0
         self.underruns = 0
         self.overruns = 0
+
+    def reset(self) -> None:
+        """Vacía el buffer, pone los contadores a cero y vuelve a hacer priming.
+
+        Llamar sin streams corriendo (al iniciar una sesión nueva).
+        """
+        with self._lock:
+            self._read = 0
+            self._available = 0
+            self._priming = self._target > 0
+            self.underruns = 0
+            self.overruns = 0
 
     @property
     def available(self) -> int:
@@ -242,6 +260,8 @@ class ChainSwitcher:
         n = len(block)
         if n > self._max_block:
             raise ValueError(f"bloque de {n} muestras mayor que max_block={self._max_block}")
+        if n == 0:
+            return self._out[:0]  # bloque vacío: no se consume el pedido ni avanza el fade
         if self._next is None and self._pending is not None:
             with self._lock:
                 pending, self._pending = self._pending, None
@@ -339,6 +359,8 @@ class AudioEngine:
         self._running = False
         self._last_input = 0.0
         self._stream_error: str | None = None
+        # Sesión actual (sube en cada start): un aviso tardío de un stream viejo no cuenta.
+        self._session = 0
         self.callback_errors = 0
         self.status_flags = 0
 
@@ -352,8 +374,14 @@ class AudioEngine:
         """
         import sounddevice as sd
 
-        # Un arranque nuevo olvida el error de una sesión anterior.
+        # Un arranque nuevo olvida el error, los contadores y el audio de una sesión anterior
+        # (todavía no corre ningún callback: es seguro tocar los rings).
+        self._session += 1
         self._stream_error = None
+        self.callback_errors = 0
+        self.status_flags = 0
+        for ring in self._rings:
+            ring.reset()
         try:
             for endpoint, ring, scratch in zip(self._outputs, self._rings, self._scratch):
                 stream = sd.OutputStream(
@@ -501,10 +529,13 @@ class AudioEngine:
         return callback
 
     def _make_finished_callback(self, device_name: str) -> Callable[[], None]:
+        session = self._session
+
         def finished() -> None:
             # Si el stream termina sin que lo pidamos, casi siempre es un dispositivo desconectado.
-            # Se conserva tras stop() para que el fallo inesperado siga visible.
-            if self._running and self._stream_error is None:
+            # Se conserva tras stop() para que el fallo inesperado siga visible. Un stream de una
+            # sesión anterior que avisa tarde no afecta a la actual.
+            if self._running and self._stream_error is None and session == self._session:
                 self._stream_error = _interrupted_message(device_name)
 
         return finished

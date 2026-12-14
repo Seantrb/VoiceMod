@@ -191,6 +191,59 @@ def test_latency_report_follows_active_chain_and_bypass(fake_sd: FakeSoundDevice
     engine.stop()
 
 
+def _feed(fake_sd: FakeSoundDevice, value: float, blocks: int) -> None:
+    import numpy as np
+
+    mic_stream = next(s for s in fake_sd.created if s.kind == "input" and not s.closed)
+    for _ in range(blocks):
+        mic_stream.callback(np.full((256, 1), value, dtype=np.float32), 256, None, None)
+
+
+def _pull(fake_sd: FakeSoundDevice) -> Any:
+    import numpy as np
+
+    out = np.zeros((256, 1), dtype=np.float32)
+    next(s for s in fake_sd.created if s.kind == "output" and not s.closed).callback(out, 256, None, None)
+    return out
+
+
+def test_restart_clears_error_counters_and_stale_audio(fake_sd: FakeSoundDevice) -> None:
+    import numpy as np
+
+    engine = _engine()
+    engine.start()
+    _feed(fake_sd, 0.25, 3)
+    _pull(fake_sd)
+    for _ in range(3):
+        _pull(fake_sd)  # falta audio: underrun
+    mic_stream = next(s for s in fake_sd.created if s.kind == "input")
+    mic_stream.callback(np.zeros((256, 1), dtype=np.float32), 256, None, "input overflow")
+    _feed(fake_sd, 0.25, 4)  # audio viejo que queda en el ring
+    mic_stream.active = False
+    mic_stream.finished_callback()  # el micrófono se desconectó
+    assert engine.check_health() is not None
+    assert engine.underruns > 0 and engine.status_flags == 1
+    engine.stop()
+
+    engine.start()
+    assert engine.check_health() is None
+    assert (engine.underruns, engine.overruns, engine.callback_errors, engine.status_flags) == (0, 0, 0, 0)
+    _feed(fake_sd, 0.5, 3)
+    assert np.allclose(_pull(fake_sd), 0.5)  # nada de la sesión anterior
+    engine.stop()
+
+
+def test_late_finish_of_a_previous_session_stream_is_ignored(fake_sd: FakeSoundDevice) -> None:
+    engine = _engine()
+    engine.start()
+    old_mic = next(s for s in fake_sd.created if s.kind == "input")
+    engine.stop()
+    engine.start()
+    old_mic.finished_callback()  # PortAudio avisa tarde del stream de la sesión anterior
+    assert engine.check_health() is None
+    engine.stop()
+
+
 def test_input_callback_goes_through_the_switcher(fake_sd: FakeSoundDevice) -> None:
     import numpy as np
 

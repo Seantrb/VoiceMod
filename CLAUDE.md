@@ -45,6 +45,12 @@ App que captura el micrófono, aplica efectos de voz en tiempo real y envía el 
 - WASAPI compartido no baja de ~22 ms por lado (pedir `latency=0.003` no cambia nada). Presupuesto
   medido con bloque 256: 22 + 5,3 + 16 + 10,7 + 22 ≈ 76 ms (< 80 ms). El modo exclusivo bajaría la
   latencia pero bloquea el dispositivo para otras apps.
+- Fase 2: los cambios de preset/bypass pasan por `ChainSwitcher` (crossfade equal-power ~30 ms, la rampa
+  de entrada espera la latencia de la cadena nueva). Toda cadena que vuelve a sonar se resetea **en el hilo
+  de audio** antes del fade (si no, Eco reproduce cola vieja). Nunca procesar/resetear una cadena desde el
+  hilo principal mientras el de audio pueda usarla; las cadenas se construyen fuera del callback.
+- El phase vocoder da niveles distintos para senos puros según frecuencia/desplazamiento (220 Hz +5 st
+  ≈ -8 dB); con voz real debería promediarse. Revisar si el usuario reporta saltos de volumen.
 - La consola de Windows puede ser cp1252: no usar caracteres fuera de cp1252 en mensajes (stdout
   se reconfigura con `errors="replace"`).
 

@@ -173,3 +173,36 @@ def test_slow_stream_start_is_not_reported_as_disconnected(
     engine.start()
     assert engine.check_health() is None
     engine.stop()
+
+
+def test_latency_report_follows_active_chain_and_bypass(fake_sd: FakeSoundDevice) -> None:
+    from voicemod.effects import build_pitch_chain
+
+    engine = _engine()
+    engine.start()
+    assert engine.latency_report().effect_ms == 0.0
+    engine.set_chain(build_pitch_chain(5, 48000, 256))
+    assert engine.latency_report().effect_ms > 0.0
+    engine.set_bypass(True)
+    assert engine.bypass is True
+    assert engine.latency_report().effect_ms == 0.0
+    engine.set_bypass(False)
+    assert engine.latency_report().effect_ms > 0.0
+    engine.stop()
+
+
+def test_input_callback_goes_through_the_switcher(fake_sd: FakeSoundDevice) -> None:
+    import numpy as np
+
+    engine = _engine()
+    engine.start()
+    mic_stream = next(s for s in fake_sd.created if s.kind == "input")
+    indata = np.full((256, 1), 0.25, dtype=np.float32)
+    for _ in range(3):
+        mic_stream.callback(indata, 256, None, None)
+    out = np.zeros((256, 1), dtype=np.float32)
+    out_stream = next(s for s in fake_sd.created if s.kind == "output")
+    out_stream.callback(out, 256, None, None)
+    assert engine.callback_errors == 0
+    assert np.allclose(out, 0.25)
+    engine.stop()

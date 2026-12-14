@@ -1,0 +1,209 @@
+"""Tests de los presets de la Fase 2 (registro, validación y comportamiento audible)."""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+import pytest
+
+from voicemod.effects import PRESETS, EffectChain, PedalboardStage, build_preset
+
+SR = 48000
+BLOCK = 256
+
+EXPECTED_PRESETS = [
+    ("grave", "Grave"),
+    ("aguda", "Aguda"),
+    ("robot", "Robot"),
+    ("radio", "Radio/Teléfono"),
+    ("eco", "Eco/Cueva"),
+    ("demonio", "Demonio"),
+    ("ardilla", "Ardilla"),
+]
+
+
+def _sine(freq: float, seconds: float = 1.0, amp: float = 0.5) -> np.ndarray:
+    t = np.arange(int(SR * seconds)) / SR
+    return (amp * np.sin(2 * np.pi * freq * t)).astype(np.float32)
+
+
+def _run(chain: EffectChain, signal: np.ndarray, block: int = BLOCK) -> np.ndarray:
+    out = np.zeros_like(signal)
+    for i in range(0, len(signal), block):
+        piece = signal[i:i + block]
+        result = chain.process(piece)
+        assert len(result) == len(piece)
+        out[i:i + len(piece)] = result
+    return out
+
+
+def _spectrum(signal: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    mag = np.abs(np.fft.rfft(signal * np.hanning(len(signal))))
+    return np.fft.rfftfreq(len(signal), 1 / SR), mag
+
+
+def _dominant_freq(signal: np.ndarray) -> float:
+    freqs, mag = _spectrum(signal)
+    return float(freqs[np.argmax(mag)])
+
+
+def _level_at(signal: np.ndarray, freq: float) -> float:
+    freqs, mag = _spectrum(signal)
+    idx = int(np.argmin(np.abs(freqs - freq)))
+    return float(mag[max(idx - 2, 0):idx + 3].max())
+
+
+# --- registro ------------------------------------------------------------------------
+
+
+def test_registry_has_the_seven_presets_in_order() -> None:
+    assert [(slug, spec.label) for slug, spec in PRESETS.items()] == EXPECTED_PRESETS
+    for spec in PRESETS.values():
+        assert 1 <= len(spec.params) <= 2
+        for p in spec.params:
+            assert p.minimum <= p.default <= p.maximum
+            assert p.step > 0
+
+
+@pytest.mark.parametrize("slug", [s for s, _ in EXPECTED_PRESETS])
+@pytest.mark.parametrize("block", [BLOCK, 100])
+def test_every_preset_builds_with_defaults_and_stays_bounded(slug: str, block: int) -> None:
+    chain = build_preset(slug, None, SR, BLOCK)
+    noise = np.random.default_rng(1).uniform(-1, 1, SR // 2).astype(np.float32)
+    out = _run(chain, noise, block)
+    assert np.all(np.isfinite(out))
+    assert np.max(np.abs(out)) <= 1.0
+    assert chain.latency_samples >= 0
+
+
+def _param_cases() -> list[tuple[str, str, float, float]]:
+    return [(slug, p.name, p.minimum, p.maximum) for slug, spec in PRESETS.items() for p in spec.params]
+
+
+@pytest.mark.parametrize(("slug", "name", "minimum", "maximum"), _param_cases())
+def test_param_boundaries_accepted_and_out_of_range_rejected(
+    slug: str, name: str, minimum: float, maximum: float
+) -> None:
+    build_preset(slug, {name: minimum}, SR, BLOCK)
+    build_preset(slug, {name: maximum}, SR, BLOCK)
+    expected = re.escape(f"'{name}'") + ".*" + re.escape(f"entre {minimum:g} y {maximum:g}")
+    for bad in (minimum - 0.01, maximum + 0.01, float("nan")):
+        with pytest.raises(ValueError, match=expected):
+            build_preset(slug, {name: bad}, SR, BLOCK)
+
+
+def test_unknown_slug_is_rejected_listing_options() -> None:
+    with pytest.raises(ValueError, match=r"Preset desconocido 'gato'.*grave.*ardilla"):
+        build_preset("gato", None, SR, BLOCK)
+
+
+def test_unknown_param_is_rejected_listing_valid_ones() -> None:
+    with pytest.raises(ValueError, match=r"desconocido 'volumen'.*frecuencia, intensidad"):
+        build_preset("robot", {"volumen": 1.0}, SR, BLOCK)
+
+
+def test_messages_are_cp1252_encodable() -> None:
+    for call in (lambda: build_preset("gato", None, SR, BLOCK),
+                 lambda: build_preset("robot", {"volumen": 1}, SR, BLOCK),
+                 lambda: build_preset("grave", {"semitonos": 3}, SR, BLOCK)):
+        with pytest.raises(ValueError) as info:
+            call()
+        str(info.value).encode("cp1252")
+    for spec in PRESETS.values():
+        spec.label.encode("cp1252")
+        for p in spec.params:
+            (p.label + p.unit).encode("cp1252")
+
+
+# --- comportamiento audible ---------------------------------------------------------
+
+
+def test_grave_lowers_and_aguda_ardilla_raise_pitch() -> None:
+    sine = _sine(220)
+    grave = _dominant_freq(_run(build_preset("grave", None, SR, BLOCK), sine)[SR // 4:])
+    aguda = _dominant_freq(_run(build_preset("aguda", None, SR, BLOCK), sine)[SR // 4:])
+    ardilla = _dominant_freq(_run(build_preset("ardilla", None, SR, BLOCK), sine)[SR // 4:])
+    demonio = _dominant_freq(_run(build_preset("demonio", None, SR, BLOCK), sine)[SR // 4:])
+    assert grave == pytest.approx(220 * 2 ** (-5 / 12), rel=0.03)
+    assert aguda == pytest.approx(220 * 2 ** (4 / 12), rel=0.03)
+    assert ardilla == pytest.approx(220 * 2 ** (9 / 12), rel=0.03)
+    assert demonio == pytest.approx(220 * 2 ** (-7 / 12), rel=0.03)
+
+
+def test_robot_ring_modulates_into_sidebands() -> None:
+    out = _run(build_preset("robot", {"frecuencia": 80, "intensidad": 1}, SR, BLOCK), _sine(440))
+    tail = out[SR // 4:]
+    low, high, original = _level_at(tail, 360), _level_at(tail, 520), _level_at(tail, 440)
+    freqs, mag = _spectrum(tail)
+    top_two = sorted(float(f) for f in freqs[np.argsort(mag)[-2:]])
+    assert top_two[0] == pytest.approx(360, abs=3)
+    assert top_two[1] == pytest.approx(520, abs=3)
+    assert original < 0.05 * min(low, high)
+
+
+def test_robot_intensity_zero_is_dry() -> None:
+    sine = _sine(440, 0.1)
+    out = _run(build_preset("robot", {"intensidad": 0}, SR, BLOCK), sine)
+    assert np.allclose(out, sine, atol=1e-6)
+
+
+def test_radio_band_limits_voice() -> None:
+    chain_levels = {}
+    for freq in (100, 1000, 8000):
+        chain = build_preset("radio", None, SR, BLOCK)
+        chain_levels[freq] = _level_at(_run(chain, _sine(freq, amp=0.3))[SR // 4:], freq)
+    ref = chain_levels[1000]
+    assert 20 * np.log10(chain_levels[100] / ref) < -10
+    assert 20 * np.log10(chain_levels[8000] / ref) < -10
+
+
+def test_eco_leaves_a_tail_after_input_stops() -> None:
+    signal = np.concatenate([_sine(300, 0.5), np.zeros(SR // 2, dtype=np.float32)])
+    out = _run(build_preset("eco", None, SR, BLOCK), signal)
+    tail = out[SR // 2 + int(0.05 * SR):SR // 2 + int(0.4 * SR)]
+    assert np.sqrt(np.mean(tail**2)) > 0.01
+
+
+# --- PedalboardStage ---------------------------------------------------------------
+
+
+class ShortFirstBoard:
+    """Board falso que en el primer bloque entrega `delay` muestras de menos (como un plugin con latencia)."""
+
+    def __init__(self, delay: int) -> None:
+        self._delay = delay
+        self._held = np.zeros(0, dtype=np.float32)
+        self.calls = 0
+
+    def __call__(self, block: np.ndarray, sample_rate: float, reset: bool = True) -> np.ndarray:
+        assert reset is False
+        self.calls += 1
+        data = np.concatenate([self._held, block])
+        if self.calls == 1:
+            self._held = data[len(data) - self._delay:].copy()
+            return data[: len(data) - self._delay].copy()
+        self._held = data[len(block):].copy()
+        return data[: len(block)].copy()
+
+
+def test_pedalboard_stage_keeps_block_length_and_reports_latency() -> None:
+    delay = 64
+    stage = PedalboardStage(ShortFirstBoard(delay), SR, BLOCK)
+    signal = np.random.default_rng(2).uniform(-0.5, 0.5, BLOCK * 8).astype(np.float32)
+    out = np.zeros_like(signal)
+    for i in range(0, len(signal), BLOCK):
+        result = stage.process(signal[i:i + BLOCK])
+        assert len(result) == BLOCK
+        out[i:i + BLOCK] = result
+    assert stage.latency_samples == delay
+    assert np.allclose(out[:delay], 0.0)
+    assert np.allclose(out[delay:], signal[:-delay])
+
+
+def test_pedalboard_stage_with_real_plugin_keeps_length() -> None:
+    import pedalboard
+
+    stage = PedalboardStage(pedalboard.Pedalboard([pedalboard.LowpassFilter(3000)]), SR, BLOCK)
+    for n in (BLOCK, 100, 1):
+        assert len(stage.process(np.zeros(n, dtype=np.float32))) == n

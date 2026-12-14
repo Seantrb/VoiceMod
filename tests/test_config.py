@@ -34,3 +34,26 @@ def test_load_ignores_unknown_keys(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text('{"blocksize": 512, "otra_cosa": 1}', encoding="utf-8")
     assert load_config(path) == AppConfig(blocksize=512)
+
+
+def test_preset_and_params_roundtrip(tmp_path: Path) -> None:
+    path = tmp_path / "voicemod" / "config.json"
+    cfg = AppConfig(preset="robot", preset_params={"frecuencia": 120.0, "intensidad": 0.5})
+    save_config(cfg, path)
+    assert load_config(path) == cfg
+
+
+def test_phase1_config_without_preset_keys_still_loads(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text('{"input_device": "Mic", "output_device": "CABLE Input", "blocksize": 256, '
+                    '"sample_rate": 48000, "pitch_semitones": 5.0}', encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.pitch_semitones == 5.0 and cfg.input_device == "Mic"
+    assert cfg.preset is None and cfg.preset_params == {}
+
+
+def test_invalid_preset_params_type_falls_back_to_empty(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text('{"preset": "robot", "preset_params": [1, 2], "blocksize": 512}', encoding="utf-8")
+    cfg = load_config(path)
+    assert cfg.blocksize == 512 and cfg.preset == "robot" and cfg.preset_params == {}

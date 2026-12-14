@@ -1,11 +1,16 @@
-"""Tests de la CLI de la Fase 1 (main.py) sin abrir dispositivos reales."""
+"""Tests de la CLI de las Fases 1 y 2 (main.py) sin abrir dispositivos reales."""
 
+from __future__ import annotations
+
+import json
 from pathlib import Path
 
 import pytest
 
 from voicemod import main as cli
+from voicemod.audio_engine import LatencyReport
 from voicemod.devices import DeviceInfo, parse_devices
+from voicemod.effects import PRESETS
 
 from .test_devices import RAW_DEVICES, RAW_HOSTAPIS
 
@@ -54,3 +59,143 @@ def test_missing_microphone_gives_clear_message(capsys: pytest.CaptureFixture[st
 def test_invalid_pitch_is_rejected(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--yes", "--pitch", "40"]) == 2
     assert "semitonos" in capsys.readouterr().out
+
+
+# --- Fase 2: presets, --param, --list-presets y teclas ------------------------------------
+
+
+class FakeEngine:
+    """AudioEngine falso: registra las cadenas y el bypass pedidos, sin abrir audio."""
+
+    instances: list[FakeEngine] = []
+
+    def __init__(self, mic: object, outputs: object, sample_rate: int, blocksize: int, chain: object) -> None:
+        self.chain = chain
+        self.chains: list[object] = [chain]
+        self.bypass_calls: list[bool] = []
+        self.underruns = self.overruns = self.callback_errors = self.status_flags = 0
+        FakeEngine.instances.append(self)
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def set_chain(self, chain: object) -> None:
+        self.chains.append(chain)
+
+    def set_bypass(self, enabled: bool) -> None:
+        self.bypass_calls.append(enabled)
+
+    def latency_report(self) -> LatencyReport:
+        return LatencyReport(22.0, 22.0, 5.3, 10.7, 16.0)
+
+    def check_health(self) -> str | None:
+        return None
+
+
+class ScriptedKeys:
+    """Lector de teclas falso: entrega una tecla por vuelta del bucle y luego simula Ctrl+C."""
+
+    def __init__(self, keys: list[str]) -> None:
+        self._keys = list(keys)
+
+    def read_keys(self) -> list[str]:
+        if not self._keys:
+            raise KeyboardInterrupt
+        return [self._keys.pop(0)]
+
+
+@pytest.fixture
+def fake_engine(monkeypatch: pytest.MonkeyPatch) -> type[FakeEngine]:
+    FakeEngine.instances = []
+    monkeypatch.setattr(cli, "AudioEngine", FakeEngine)
+    monkeypatch.setattr(cli.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(cli, "KeyReader", lambda: ScriptedKeys([]))
+    return FakeEngine
+
+
+def _config(tmp_path: Path) -> dict[str, object]:
+    return json.loads((tmp_path / "voicemod" / "config.json").read_text(encoding="utf-8"))
+
+
+def test_list_presets_shows_labels_params_and_ranges(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    assert cli.main(["--list-presets"]) == 0
+    out = capsys.readouterr().out
+    for slug, spec in PRESETS.items():
+        assert slug in out and spec.label in out
+        for p in spec.params:
+            assert f"{p.name}: {p.minimum:g} a {p.maximum:g}" in out
+    assert "por defecto -5" in out
+    assert not (tmp_path / "voicemod" / "config.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("argv", "needle"),
+    [
+        (["--preset", "grave", "--param", "semitonos=3"], "'semitonos'"),
+        (["--preset", "robot", "--param", "volumen=1"], "'volumen'"),
+        (["--preset", "robot", "--param", "frecuencia"], "nombre=valor"),
+        (["--preset", "robot", "--param", "frecuencia=rapido"], "nombre=valor"),
+        (["--preset", "gato"], "Preset desconocido 'gato'"),
+        (["--preset", "grave", "--pitch", "3"], "--preset y --pitch"),
+        (["--param", "semitonos=-3"], "--param"),
+    ],
+)
+def test_invalid_preset_usage_exits_2_without_writing_config(
+    argv: list[str], needle: str, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    assert cli.main(["--yes", *argv]) == 2
+    assert needle in capsys.readouterr().out
+    assert not (tmp_path / "voicemod" / "config.json").exists()
+
+
+def test_pitch_still_works_without_preset(fake_engine: type[FakeEngine], tmp_path: Path) -> None:
+    assert cli.main(["--yes", "--pitch", "5"]) == 0
+    engine = fake_engine.instances[0]
+    assert engine.chain.latency_samples > 0  # cadena de tono de la Fase 1
+    cfg = _config(tmp_path)
+    assert cfg["pitch_semitones"] == 5 and cfg["preset"] is None
+
+
+def test_preset_with_params_runs_and_is_remembered(
+    fake_engine: type[FakeEngine], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["--yes", "--preset", "robot", "--param", "frecuencia=120"]) == 0
+    assert "Preset: Robot (frecuencia=120 Hz, intensidad=1)" in capsys.readouterr().out
+    cfg = _config(tmp_path)
+    assert cfg["preset"] == "robot"
+    assert cfg["preset_params"] == {"frecuencia": 120.0, "intensidad": 1.0}
+    # Sin argumentos se retoma el preset recordado.
+    assert cli.main(["--yes"]) == 0
+    assert "Preset: Robot (frecuencia=120 Hz, intensidad=1)" in capsys.readouterr().out
+
+
+def test_hotkeys_switch_preset_step_param_and_toggle_bypass(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(cli, "KeyReader", lambda: ScriptedKeys(["3", "+", "b", "b", "x"]))
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    engine = fake_engine.instances[0]
+    assert len(engine.chains) == 3  # inicial + tecla 3 + tecla +
+    assert engine.bypass_calls == [True, False]
+    out = capsys.readouterr().out
+    assert "Preset: Robot (frecuencia=80 Hz, intensidad=1)" in out
+    assert "Preset: Robot (frecuencia=90 Hz, intensidad=1)" in out
+    assert "Bypass: activado" in out and "Bypass: desactivado" in out
+    assert _config(tmp_path)["preset_params"] == {"frecuencia": 90.0, "intensidad": 1.0}
+
+
+def test_invalid_preset_is_reported_even_if_portaudio_fails(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    def _broken() -> list[DeviceInfo]:
+        raise RuntimeError("PortAudio no disponible")
+
+    monkeypatch.setattr(cli, "query_devices", _broken)
+    assert cli.main(["--yes", "--preset", "gato"]) == 2
+    assert "Preset desconocido 'gato'" in capsys.readouterr().out
+    assert cli.main(["--yes", "--pitch", "40"]) == 2
+    assert not (tmp_path / "voicemod" / "config.json").exists()

@@ -2,17 +2,21 @@
 
 Arquitectura (ver CLAUDE.md, "Decisión de audio"):
 
-    InputStream (mic) --callback--> EffectChain --> RingBuffer --> OutputStream (CABLE Input)
+    InputStream (mic) --callback--> ChainSwitcher(EffectChain) --> RingBuffer --> OutputStream (CABLE Input)
                                                   \\-> RingBuffer --> OutputStream (monitor, fase 3)
 
 Los callbacks corren en hilos de PortAudio, separados del hilo principal/GUI. Cada
 salida tiene su propio ring buffer preasignado, lo que absorbe la deriva de reloj
 entre el micrófono USB y VB-Cable a costa de ~1 bloque de latencia.
+
+Los presets se cambian en caliente con `ChainSwitcher`: el hilo principal construye la cadena
+nueva y la pide; el callback hace un crossfade de ~30 ms entre la cadena vieja y la nueva.
 """
 
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -167,6 +171,112 @@ def _interrupted_message(device_name: str) -> str:
     )
 
 
+class ChainSwitcher:
+    """Cambia de cadena de efectos en caliente con un crossfade de igual potencia, sin clics.
+
+    - `request(chain)` lo llama el hilo principal (la cadena ya viene construida). Si llega un
+      pedido durante un fade, queda en cola y sólo cuenta el último.
+    - `process(block)` lo llama el callback de audio: durante el fade procesa ambas cadenas y
+      mezcla vieja -> nueva con ganancias cos/sen (igual potencia: dos voces distintas no bajan
+      de volumen a mitad del fade) durante `fade_ms`, usando buffers preasignados.
+    - La cadena entrante se resetea en el hilo de audio justo antes del fade (al volver del
+      bypass no repite la cola vieja de un eco) y su rampa empieza recién tras su latencia:
+      mientras la cadena nueva todavía entrega silencio, la vieja sigue a ganancia completa.
+    - `set_bypass(True)` hace crossfade a una cadena vacía (voz normal); `set_bypass(False)`
+      vuelve a la última cadena pedida.
+    """
+
+    def __init__(self, chain: EffectChain, sample_rate: int, max_block: int, fade_ms: float = 30.0) -> None:
+        self._current = chain
+        self._next: EffectChain | None = None
+        self._pending: EffectChain | None = None
+        self._selected = chain  # última cadena pedida (la que vuelve al quitar el bypass)
+        self._dry = EffectChain()
+        self._bypass = False
+        self._lock = threading.Lock()
+        self._fade_len = max(1, round(sample_rate * fade_ms / 1000.0))
+        self._fade_pos = 0
+        self._fade_delay = 0
+        self._max_block = max_block
+        # Buffers preasignados del callback.
+        self._ramp = np.arange(1, max_block + 1, dtype=np.float32)
+        self._input = np.zeros(max_block, dtype=np.float32)
+        self._old = np.zeros(max_block, dtype=np.float32)
+        self._gain = np.zeros(max_block, dtype=np.float32)
+        self._gain_old = np.zeros(max_block, dtype=np.float32)
+        self._out = np.zeros(max_block, dtype=np.float32)
+
+    # --- hilo principal --------------------------------------------------------------
+
+    @property
+    def bypass(self) -> bool:
+        return self._bypass
+
+    @property
+    def active_chain(self) -> EffectChain:
+        """Cadena que sonará al terminar los fades pendientes (la pedida más reciente)."""
+        with self._lock:
+            if self._pending is not None:
+                return self._pending
+            return self._next if self._next is not None else self._current
+
+    def request(self, chain: EffectChain) -> None:
+        """Pide cambiar a `chain`; durante el bypass sólo se guarda para cuando se quite."""
+        with self._lock:
+            self._selected = chain
+            if not self._bypass:
+                self._pending = chain
+
+    def set_bypass(self, enabled: bool) -> None:
+        with self._lock:
+            self._bypass = enabled
+            self._pending = self._dry if enabled else self._selected
+
+    # --- hilo de audio ---------------------------------------------------------------
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        n = len(block)
+        if n > self._max_block:
+            raise ValueError(f"bloque de {n} muestras mayor que max_block={self._max_block}")
+        if self._next is None and self._pending is not None:
+            with self._lock:
+                pending, self._pending = self._pending, None
+            # Pedir la cadena que ya suena no hace nada (procesarla dos veces rompería su estado).
+            if pending is not None and pending is not self._current:
+                # Sólo este hilo procesa las cadenas: resetear aquí no compite con process().
+                pending.reset()
+                self._next = pending
+                self._fade_pos = 0
+                self._fade_delay = pending.latency_samples
+        # Copia contigua de la entrada: ambas cadenas leen lo mismo y pedalboard la acepta tal cual.
+        x = self._input[:n]
+        x[:] = block
+        if self._next is None:
+            return self._current.process(x)
+        old = self._old[:n]
+        old[:] = self._current.process(x)
+        new = self._next.process(x)
+        # Avance del fade en [0, 1]: (pos + 1 .. pos + n - retardo) / fade_len, recortado.
+        gain = self._gain[:n]
+        np.add(self._ramp[:n], self._fade_pos - self._fade_delay, out=gain)
+        gain *= 1.0 / self._fade_len
+        np.clip(gain, 0.0, 1.0, out=gain)
+        # Igual potencia: vieja * cos(avance·π/2) + nueva * sen(avance·π/2).
+        gain *= math.pi / 2.0
+        gain_old = self._gain_old[:n]
+        np.cos(gain, out=gain_old)
+        np.sin(gain, out=gain)
+        out = self._out[:n]
+        np.multiply(old, gain_old, out=out)
+        np.multiply(new, gain, out=gain_old)
+        out += gain_old
+        self._fade_pos += n
+        if self._fade_pos >= self._fade_delay + self._fade_len:
+            self._current = self._next
+            self._next = None
+        return out
+
+
 @dataclass(frozen=True)
 class Endpoint:
     """Dispositivo a abrir: índice de PortAudio, nombre legible y si es WASAPI."""
@@ -195,7 +305,8 @@ class AudioEngine:
         self._outputs = tuple(output_devices)
         self._sample_rate = sample_rate
         self._blocksize = blocksize
-        self._chain = chain
+        # El cambio de presets y el bypass pasan por el switcher (crossfade en el callback).
+        self._switcher = ChainSwitcher(chain, sample_rate, blocksize * 4)
         # Nivel objetivo del jitter buffer: cubre una ráfaga de WASAPI (~2 bloques de 256).
         self._target_blocks = target_blocks
         self._rings = [
@@ -295,6 +406,20 @@ class AudioEngine:
     def __exit__(self, *_exc: object) -> None:
         self.stop()
 
+    # --- presets y bypass (hilo principal) ------------------------------------------------
+
+    def set_chain(self, chain: EffectChain) -> None:
+        """Cambia la cadena en caliente (crossfade de ~30 ms). Construye `chain` fuera del callback."""
+        self._switcher.request(chain)
+
+    def set_bypass(self, enabled: bool) -> None:
+        """Bypass = voz normal; al quitarlo vuelve la última cadena elegida."""
+        self._switcher.set_bypass(enabled)
+
+    @property
+    def bypass(self) -> bool:
+        return self._switcher.bypass
+
     # --- estado ----------------------------------------------------------------------
 
     def latency_report(self) -> LatencyReport:
@@ -303,7 +428,7 @@ class AudioEngine:
         output_latency = float(self._streams[0].latency) if len(self._streams) > 1 else 0.0
         return estimate_latency(
             input_latency, output_latency, self._blocksize, self._sample_rate,
-            self._chain.latency_samples, ring_blocks=self._target_blocks,
+            self._switcher.active_chain.latency_samples, ring_blocks=self._target_blocks,
         )
 
     def check_health(self) -> str | None:
@@ -339,7 +464,7 @@ class AudioEngine:
         self._last_input = time.monotonic()
         mono = indata[:, 0]
         try:
-            processed = self._chain.process(mono)
+            processed = self._switcher.process(mono)
         except Exception:  # noqa: BLE001 - nunca romper el hilo de audio; se cae a voz original
             self.callback_errors += 1
             processed = mono

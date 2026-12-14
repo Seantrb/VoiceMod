@@ -1,8 +1,9 @@
-"""Fase 1: prototipo de consola.
+"""CLI de consola (Fases 1 y 2).
 
 Lista dispositivos, elige entrada (preselecciona "ROG Delta") y salida (preselecciona
-"CABLE Input"), aplica un cambio de tono configurable y reporta la latencia estimada.
-Ctrl+C sale limpio.
+"CABLE Input"), aplica un cambio de tono o un preset de efectos y reporta la latencia estimada.
+Mientras corre, las teclas 1-7 cambian de preset, b/0 activan el bypass y +/- ajustan el primer
+parámetro del preset (cambios en caliente con crossfade). Ctrl+C sale limpio.
 """
 
 from __future__ import annotations
@@ -11,7 +12,8 @@ import argparse
 import logging
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 
 from voicemod import __version__
 from voicemod.audio_engine import AudioEngine, AudioEngineError, Endpoint
@@ -26,7 +28,16 @@ from voicemod.devices import (
     query_devices,
     resolve_device,
 )
-from voicemod.effects import MAX_SEMITONES, build_pitch_chain
+from voicemod.effects import (
+    MAX_SEMITONES,
+    PRESETS,
+    EffectChain,
+    build_pitch_chain,
+    build_preset,
+    get_preset,
+    resolve_params,
+)
+from voicemod.hotkeys import HOTKEYS_HELP, BypassAction, HotkeyState, KeyReader, PresetAction, handle_key
 
 logger = logging.getLogger("voicemod")
 
@@ -35,6 +46,8 @@ EXIT_AUDIO_ERROR = 1
 EXIT_USAGE_ERROR = 2
 LATENCY_TARGET_MS = 80.0
 VB_CABLE_URL = "https://vb-audio.com/Cable/"
+# Cada cuánto se leen las teclas y se revisa la salud del audio en el bucle principal.
+POLL_INTERVAL_S = 0.05
 
 
 class SelectionError(Exception):
@@ -53,7 +66,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help=f"índice o parte del nombre de la salida (por defecto '{DEFAULT_OUTPUT_HINT}')")
     parser.add_argument("--pitch", type=float, metavar="SEMITONOS",
                         help=f"cambio de tono en semitonos, entre -{MAX_SEMITONES:g} y {MAX_SEMITONES:g} "
-                             "(0 = voz original)")
+                             "(0 = voz original); no se combina con --preset")
+    parser.add_argument("--preset", metavar="NOMBRE",
+                        help=f"preset de efectos: {', '.join(PRESETS)} (ver --list-presets); "
+                             "no se combina con --pitch")
+    parser.add_argument("--param", action="append", metavar="NOMBRE=VALOR",
+                        help="ajusta un parámetro del preset, p. ej. --param semitonos=-5 (se puede repetir)")
+    parser.add_argument("--list-presets", action="store_true",
+                        help="lista los presets con sus parámetros y rangos, y sale")
     parser.add_argument("--blocksize", type=int, metavar="MUESTRAS",
                         help="tamaño de bloque de audio (por defecto 256; menor = menos latencia, más CPU)")
     parser.add_argument("--samplerate", type=int, metavar="HZ", help="frecuencia de muestreo (por defecto 48000)")
@@ -133,37 +153,187 @@ def choose_device(
         logger.warning("Opción no válida: %r", answer)
 
 
+@dataclass
+class VoiceSelection:
+    """Qué se aplica a la voz: un preset con sus parámetros o el cambio de tono de la Fase 1."""
+
+    preset: str | None
+    params: dict[str, float] = field(default_factory=dict)
+    pitch: float = 0.0
+
+    def describe(self) -> str:
+        if self.preset is None:
+            return f"Tono: {self.pitch:+g} semitonos"
+        spec = PRESETS[self.preset]
+        return f"Preset: {spec.label} ({spec.describe_params(self.params)})"
+
+    def build_chain(self, sample_rate: int, blocksize: int) -> EffectChain:
+        if self.preset is None:
+            return build_pitch_chain(self.pitch, sample_rate, blocksize)
+        return build_preset(self.preset, self.params, sample_rate, blocksize)
+
+
+def parse_param(text: str) -> tuple[str, float]:
+    """Convierte "nombre=valor" en (nombre, valor); ValueError con un mensaje claro si no se puede."""
+    name, sep, raw = text.partition("=")
+    name = name.strip()
+    try:
+        if not sep or not name:
+            raise ValueError
+        return name, float(raw)
+    except ValueError:
+        raise ValueError(
+            f"Parámetro inválido '{text}': usa nombre=valor con un número (p. ej. --param semitonos=-5)"
+        ) from None
+
+
+def _remembered_params(slug: str, cfg: AppConfig) -> dict[str, float]:
+    """Parámetros guardados del preset (si son del mismo preset y siguen siendo válidos)."""
+    if cfg.preset != slug or not cfg.preset_params:
+        return {}
+    try:
+        return resolve_params(slug, cfg.preset_params)
+    except ValueError as exc:
+        logger.warning("Se ignoran los parámetros guardados del preset: %s", exc)
+        return {}
+
+
+def resolve_selection(args: argparse.Namespace, cfg: AppConfig) -> VoiceSelection:
+    """--preset/--pitch explícitos > preset recordado > tono recordado. ValueError si algo no vale."""
+    if args.preset is not None and args.pitch is not None:
+        raise ValueError("--preset y --pitch no se pueden usar juntos: elige un preset o un cambio de tono.")
+    overrides = dict(parse_param(text) for text in args.param or ())
+    slug = args.preset
+    if slug is None and args.pitch is None and cfg.preset is not None:
+        if cfg.preset in PRESETS:
+            slug = cfg.preset
+        else:
+            logger.warning("Se ignora el preset guardado desconocido '%s'.", cfg.preset)
+    if slug is not None:
+        get_preset(slug)  # valida el nombre antes de mirar los parámetros
+        params = resolve_params(slug, {**_remembered_params(slug, cfg), **overrides})
+        return VoiceSelection(slug, params, cfg.pitch_semitones)
+    if overrides:
+        raise ValueError("--param necesita un preset: usa --preset NOMBRE (ver --list-presets).")
+    pitch = args.pitch if args.pitch is not None else cfg.pitch_semitones
+    return VoiceSelection(None, {}, pitch)
+
+
+def list_presets() -> None:
+    logger.info("Presets disponibles (tecla, nombre para --preset, parámetros):")
+    for key, spec in enumerate(PRESETS.values(), start=1):
+        params = "; ".join(p.describe() for p in spec.params)
+        logger.info("  [%d] %-8s %-15s %s", key, spec.slug, spec.label, params)
+    logger.info("Ejemplo: python -m voicemod --preset robot --param frecuencia=60")
+    logger.info(HOTKEYS_HELP)
+
+
+def _apply_action(
+    action: PresetAction | BypassAction,
+    selection: VoiceSelection,
+    bypass: bool,
+    engine: AudioEngine,
+    sample_rate: int,
+    blocksize: int,
+) -> tuple[VoiceSelection, bool]:
+    """Aplica una acción de teclado al motor (la cadena se construye aquí, fuera del callback)."""
+    if isinstance(action, BypassAction):
+        engine.set_bypass(action.enabled)
+        logger.info("Bypass: %s", "activado (voz normal)" if action.enabled else f"desactivado ({selection.describe()})")
+        return selection, action.enabled
+    new = VoiceSelection(action.slug, dict(action.params), selection.pitch)
+    try:
+        chain = new.build_chain(sample_rate, blocksize)
+    except ValueError as exc:  # no debería pasar: handle_key respeta los rangos
+        logger.error("No se pudo aplicar el preset: %s", exc)
+        return selection, bypass
+    engine.set_chain(chain)
+    if bypass:
+        # Elegir un preset quita el bypass: se quiere escuchar el efecto elegido.
+        engine.set_bypass(False)
+        logger.info("Bypass: desactivado")
+    logger.info("%s", new.describe())
+    return new, False
+
+
 def _endpoint(device: DeviceInfo) -> Endpoint:
     return Endpoint(index=device.index, name=device.name, wasapi="WASAPI" in device.hostapi)
 
 
-def run(args: argparse.Namespace) -> int:
+class _AudioLost(Exception):
+    """El audio se cortó mientras corría (mensaje para el usuario)."""
+
+
+def _run_loop(
+    engine: AudioEngine,
+    reader: KeyReader,
+    selection: VoiceSelection,
+    sample_rate: int,
+    blocksize: int,
+    remember: Callable[[VoiceSelection], None],
+) -> None:
+    """Bucle principal: atajos de teclado y vigilancia del audio hasta Ctrl+C o un corte."""
+    bypass = False
+    while True:
+        time.sleep(POLL_INTERVAL_S)
+        for key in reader.read_keys():
+            action = handle_key(key, HotkeyState(selection.preset, selection.params, bypass))
+            if action is None:
+                continue
+            selection, bypass = _apply_action(action, selection, bypass, engine, sample_rate, blocksize)
+            logger.debug("Latencia estimada: %s", engine.latency_report().describe())
+            if isinstance(action, PresetAction):
+                remember(selection)
+        problem = engine.check_health()
+        if problem:
+            raise _AudioLost(problem)
+
+
+def _query_devices() -> list[DeviceInfo] | None:
+    """Consulta los dispositivos; None (con el error ya registrado) si PortAudio falla."""
     try:
-        all_devices = query_devices()
+        return query_devices()
     except Exception as exc:  # noqa: BLE001 - PortAudio puede fallar de muchas formas
         logger.error("No se pudieron consultar los dispositivos de audio: %s", exc)
-        return EXIT_AUDIO_ERROR
+        return None
 
-    inputs = filter_devices(all_devices, "input", args.host_api)
-    outputs = filter_devices(all_devices, "output", args.host_api)
 
+def run(args: argparse.Namespace) -> int:
+    if args.list_presets:
+        list_presets()
+        return EXIT_OK
     if args.list_devices:
-        _log_devices("Micrófonos (entrada)", inputs)
-        _log_devices("Salidas", outputs)
+        devices = _query_devices()
+        if devices is None:
+            return EXIT_AUDIO_ERROR
+        _log_devices("Micrófonos (entrada)", filter_devices(devices, "input", args.host_api))
+        _log_devices("Salidas", filter_devices(devices, "output", args.host_api))
         return EXIT_OK
 
+    # Primero se validan los argumentos: un --preset/--param/--pitch inválido sale con código 2
+    # aunque PortAudio falle.
     cfg = load_config()
-    pitch = args.pitch if args.pitch is not None else cfg.pitch_semitones
     blocksize = args.blocksize or cfg.blocksize
     sample_rate = args.samplerate or cfg.sample_rate
     if blocksize <= 0 or sample_rate <= 0:
         logger.error("El tamaño de bloque y la frecuencia de muestreo deben ser positivos.")
         return EXIT_USAGE_ERROR
     try:
-        chain = build_pitch_chain(pitch, sample_rate, blocksize)
+        selection = resolve_selection(args, cfg)
+    except ValueError as exc:
+        logger.error("%s", exc)
+        return EXIT_USAGE_ERROR
+    try:
+        chain = selection.build_chain(sample_rate, blocksize)
     except ValueError as exc:
         logger.error("Cambio de tono inválido: %s", exc)
         return EXIT_USAGE_ERROR
+
+    all_devices = _query_devices()
+    if all_devices is None:
+        return EXIT_AUDIO_ERROR
+    inputs = filter_devices(all_devices, "input", args.host_api)
+    outputs = filter_devices(all_devices, "output", args.host_api)
 
     interactive = not args.yes
     try:
@@ -185,20 +355,24 @@ def run(args: argparse.Namespace) -> int:
     try:
         report = engine.latency_report()
         logger.info("Entrada: %s | Salida: %s", mic.name, out.name)
-        logger.info("Tono: %+g semitonos | bloque %d muestras a %d Hz", pitch, blocksize, sample_rate)
+        logger.info("%s | bloque %d muestras a %d Hz", selection.describe(), blocksize, sample_rate)
         logger.info("Latencia estimada: %s", report.describe())
         if report.total_ms > LATENCY_TARGET_MS:
             logger.warning("La latencia supera el objetivo de %.0f ms; prueba con --blocksize menor.",
                            LATENCY_TARGET_MS)
-        save_config(AppConfig(input_device=mic.name, output_device=out.name, blocksize=blocksize,
-                              sample_rate=sample_rate, pitch_semitones=pitch))
+
+        def remember(sel: VoiceSelection) -> None:
+            save_config(AppConfig(input_device=mic.name, output_device=out.name, blocksize=blocksize,
+                                  sample_rate=sample_rate, pitch_semitones=sel.pitch,
+                                  preset=sel.preset, preset_params=dict(sel.params)))
+
+        remember(selection)
         logger.info("Procesando audio... pulsa Ctrl+C para salir.")
-        while True:
-            time.sleep(0.5)
-            problem = engine.check_health()
-            if problem:
-                logger.error("%s", problem)
-                return EXIT_AUDIO_ERROR
+        logger.info(HOTKEYS_HELP)
+        _run_loop(engine, KeyReader(), selection, sample_rate, blocksize, remember)
+    except _AudioLost as exc:
+        logger.error("%s", exc)
+        return EXIT_AUDIO_ERROR
     except KeyboardInterrupt:
         logger.info("Deteniendo...")
     finally:

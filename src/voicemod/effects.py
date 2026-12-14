@@ -7,15 +7,17 @@ Notas de diseño (medidas en la Fase 1, ver CLAUDE.md):
   la energía en bandas laterales (440 Hz -> 420/487 Hz): suena "trémolo".
 - Se usa un phase vocoder (algoritmo de S. M. Bernsee): frame de 1024 muestras con
   hop de 256 -> latencia de 768 muestras (16 ms a 48 kHz) y tono exacto.
-pedalboard se reserva para los demás efectos (filtros, reverb, distorsión) en la Fase 2.
+pedalboard se usa para los demás efectos (filtros, reverb, distorsión, delay) de los presets
+de la Fase 2, envuelto en `PedalboardStage` para garantizar bloques de largo constante.
 """
 
 from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
 
 import numpy as np
 
@@ -31,6 +33,8 @@ class Stage(Protocol):
     def latency_samples(self) -> int: ...
 
     def process(self, block: np.ndarray) -> np.ndarray: ...
+
+    # Opcional: `reset()` borra el estado interno (colas, fases). Lo llama el hilo de audio.
 
 
 class PitchShifter:
@@ -112,6 +116,13 @@ class PitchShifter:
     def latency_samples(self) -> int:
         """Frame menos un hop (retardo del overlap-add) más el relleno inicial del FIFO."""
         return self._n - self._hop + self._prefill
+
+    def reset(self) -> None:
+        """Vuelve al estado inicial sin reservar memoria (buffers, fases y FIFOs a cero)."""
+        for buf in (self._frame, self._accum, self._last_phase, self._sum_phase, self._in_fifo, self._out_fifo):
+            buf.fill(0.0)
+        self._in_len = 0
+        self._out_len = self._prefill
 
     def process(self, block: np.ndarray) -> np.ndarray:
         """Procesa un bloque mono; devuelve una vista de un buffer interno (cópiala si la guardas)."""
@@ -198,19 +209,132 @@ class PitchShifter:
 
 
 class EffectChain:
-    """Secuencia de etapas mono. Sin etapas, devuelve el bloque tal cual (bypass)."""
+    """Secuencia de etapas mono. Sin etapas, devuelve el bloque tal cual (bypass).
 
-    def __init__(self, stages: Sequence[Stage] = ()) -> None:
+    Con `max_block`, la salida se recorta a [-1, 1] en un buffer preasignado (los presets lo usan
+    para que ninguna combinación de efectos sature la salida).
+    """
+
+    def __init__(self, stages: Sequence[Stage] = (), max_block: int | None = None) -> None:
         self._stages = tuple(stages)
+        self._clip_out = np.zeros(max_block, dtype=np.float32) if max_block and self._stages else None
 
     @property
     def latency_samples(self) -> int:
         return sum(stage.latency_samples for stage in self._stages)
 
+    def reset(self) -> None:
+        """Borra el estado de todas las etapas que lo admiten (p. ej. la cola de un eco)."""
+        for stage in self._stages:
+            reset = getattr(stage, "reset", None)
+            if reset is not None:
+                reset()
+
     def process(self, block: np.ndarray) -> np.ndarray:
         for stage in self._stages:
             block = stage.process(block)
+        if self._clip_out is not None:
+            out = self._clip_out[: len(block)]
+            np.clip(block, -1.0, 1.0, out=out)
+            return out
         return block
+
+
+class RingModulator:
+    """Modulación en anillo (voz de robot): multiplica la voz por una portadora senoidal.
+
+    La fase de la portadora continúa entre bloques (sin clics). `mix` mezcla seco/modulado:
+    salida = x * ((1 - mix) + mix * sin(fase)). Todo se calcula en buffers preasignados.
+    """
+
+    def __init__(self, frequency: float, mix: float, sample_rate: int, max_block: int) -> None:
+        self._increment = 2.0 * math.pi * frequency / sample_rate
+        self._mix = float(mix)
+        self._phase = 0.0
+        # Fases relativas dentro de un bloque (0, inc, 2·inc, ...), precalculadas.
+        self._ramp = np.arange(max_block, dtype=np.float64) * self._increment
+        self._carrier = np.zeros(max_block, dtype=np.float64)
+        self._out = np.zeros(max_block, dtype=np.float32)
+
+    @property
+    def latency_samples(self) -> int:
+        return 0
+
+    def reset(self) -> None:
+        self._phase = 0.0
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        n = len(block)
+        carrier = self._carrier[:n]
+        np.add(self._ramp[:n], self._phase, out=carrier)
+        np.sin(carrier, out=carrier)
+        carrier *= self._mix
+        carrier += 1.0 - self._mix
+        out = self._out[:n]
+        np.multiply(block, carrier, out=out, casting="same_kind")
+        self._phase = (self._phase + n * self._increment) % (2.0 * math.pi)
+        return out
+
+
+class PedalboardStage:
+    """Envuelve un `pedalboard.Pedalboard` (o cualquier callable compatible) para streaming.
+
+    Algunos plugins con latencia interna devuelven menos muestras que las recibidas cuando se
+    llaman con `reset=False`. Esta etapa siempre devuelve exactamente `len(block)` muestras:
+    acumula la salida en un FIFO preasignado y, si falta audio, antepone silencio una única vez
+    (esa espera queda reportada en `latency_samples`).
+    """
+
+    def __init__(self, board: Callable[..., np.ndarray], sample_rate: int, max_block: int) -> None:
+        self._board = board
+        self._sample_rate = float(sample_rate)
+        self._fifo = np.zeros(4 * max_block, dtype=np.float32)
+        self._len = 0
+        self._latency = 0
+        self._out = np.zeros(max_block, dtype=np.float32)
+
+    @property
+    def latency_samples(self) -> int:
+        return self._latency
+
+    def reset(self) -> None:
+        """Borra colas de delay/reverb del board y el FIFO propio (la latencia se vuelve a medir)."""
+        reset = getattr(self._board, "reset", None)
+        if reset is not None:
+            reset()
+        self._len = 0
+        self._latency = 0
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        n = len(block)
+        # pedalboard reserva su propio array de salida (inevitable desde Python).
+        produced = self._board(block, self._sample_rate, reset=False)
+        if produced.ndim > 1:
+            produced = produced[0]
+        m = len(produced)
+        out = self._out[:n]
+        if self._len == 0 and m == n:
+            out[:] = produced  # caso normal: sin FIFO
+            return out
+        cap = len(self._fifo)
+        if self._len + m > cap:  # no debería pasar; se descarta lo más viejo
+            drop = self._len + m - cap
+            self._fifo[: self._len - drop] = self._fifo[drop:self._len]
+            self._len -= drop
+        self._fifo[self._len:self._len + m] = produced
+        self._len += m
+        if self._len < n:
+            # Falta audio: se antepone silencio y la latencia crece en esa cantidad.
+            deficit = n - self._len
+            self._fifo[deficit:deficit + self._len] = self._fifo[: self._len]  # numpy maneja el solape
+            self._fifo[:deficit] = 0.0
+            self._len = n
+            self._latency += deficit
+        out[:] = self._fifo[:n]
+        remaining = self._len - n
+        self._fifo[:remaining] = self._fifo[n:self._len]
+        self._len = remaining
+        return out
 
 
 def build_pitch_chain(semitones: float, sample_rate: int, max_block: int) -> EffectChain:
@@ -218,3 +342,168 @@ def build_pitch_chain(semitones: float, sample_rate: int, max_block: int) -> Eff
     if semitones == 0:
         return EffectChain()
     return EffectChain([PitchShifter(semitones, sample_rate, max_block)])
+
+
+# --- Presets (Fase 2) ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """Parámetro ajustable de un preset (rango cerrado [minimum, maximum])."""
+
+    name: str
+    label: str
+    minimum: float
+    maximum: float
+    default: float
+    step: float
+    unit: str = ""
+
+    def describe(self) -> str:
+        unit = f" {self.unit}" if self.unit else ""
+        return f"{self.name}: {self.minimum:g} a {self.maximum:g}{unit} (por defecto {self.default:g})"
+
+
+@dataclass(frozen=True)
+class PresetSpec:
+    """Preset: identificador, nombre visible, parámetros y función que construye sus etapas."""
+
+    slug: str
+    label: str
+    params: tuple[ParamSpec, ...]
+    build: Callable[[Mapping[str, float], int, int], list[Stage]]
+
+    def describe_params(self, params: Mapping[str, float]) -> str:
+        """Texto tipo "frecuencia=80 Hz, intensidad=1" para los logs."""
+        parts = []
+        for p in self.params:
+            unit = f" {p.unit}" if p.unit else ""
+            parts.append(f"{p.name}={params[p.name]:g}{unit}")
+        return ", ".join(parts)
+
+
+def _board(plugins: Sequence[Any], sample_rate: int, max_block: int) -> PedalboardStage:
+    import pedalboard  # import diferido: sólo al construir presets
+
+    return PedalboardStage(pedalboard.Pedalboard(list(plugins)), sample_rate, max_block)
+
+
+def _build_grave(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    import pedalboard
+
+    # Lowpass suave: quita el brillo artificial que deja bajar el tono.
+    return [PitchShifter(p["semitonos"], sr, max_block),
+            _board([pedalboard.LowpassFilter(cutoff_frequency_hz=4500.0)], sr, max_block)]
+
+
+def _build_aguda(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    return [PitchShifter(p["semitonos"], sr, max_block)]
+
+
+def _build_robot(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    return [RingModulator(p["frecuencia"], p["intensidad"], sr, max_block)]
+
+
+def _build_radio(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    import pedalboard
+
+    intensity = p["intensidad"]
+    drive_db = 3.0 + 22.0 * intensity
+    # Banda telefónica ~300-3400 Hz: filtros de 1er orden duplicados (12 dB/octava) antes y
+    # después de la distorsión, para que los armónicos nuevos también queden en la banda.
+    band = [pedalboard.HighpassFilter(cutoff_frequency_hz=300.0), pedalboard.HighpassFilter(cutoff_frequency_hz=300.0),
+            pedalboard.LowpassFilter(cutoff_frequency_hz=3400.0), pedalboard.LowpassFilter(cutoff_frequency_hz=3400.0)]
+    plugins = [*band, pedalboard.Distortion(drive_db=drive_db),
+               pedalboard.HighpassFilter(cutoff_frequency_hz=300.0), pedalboard.LowpassFilter(cutoff_frequency_hz=3400.0),
+               # Compensación de ganancia: la distorsión sube mucho el nivel percibido.
+               pedalboard.Gain(gain_db=-0.4 * drive_db)]
+    return [_board(plugins, sr, max_block)]
+
+
+def _build_eco(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    import pedalboard
+
+    size, mix = p["tamano"], p["mezcla"]
+    plugins = [
+        pedalboard.Delay(delay_seconds=0.08 + 0.32 * size, feedback=0.2 + 0.4 * size, mix=0.6 * mix),
+        pedalboard.Reverb(room_size=0.3 + 0.65 * size, damping=0.4, wet_level=0.5 * mix, dry_level=1.0 - 0.4 * mix),
+    ]
+    return [_board(plugins, sr, max_block)]
+
+
+def _build_demonio(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    import pedalboard
+
+    drive_db = 4.0 + 20.0 * p["intensidad"]
+    plugins = [pedalboard.Distortion(drive_db=drive_db),
+               pedalboard.LowpassFilter(cutoff_frequency_hz=3000.0),
+               pedalboard.Gain(gain_db=-0.3 * drive_db)]
+    return [PitchShifter(p["semitonos"], sr, max_block), _board(plugins, sr, max_block)]
+
+
+def _build_ardilla(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    import pedalboard
+
+    # Highpass: una voz de ardilla no tiene graves.
+    return [PitchShifter(p["semitonos"], sr, max_block),
+            _board([pedalboard.HighpassFilter(cutoff_frequency_hz=200.0)], sr, max_block)]
+
+
+_SEMITONOS = "Semitonos"
+_INTENSIDAD = ParamSpec("intensidad", "Intensidad", 0.0, 1.0, 0.5, 0.1)
+
+# Registro ordenado: el orden define las teclas 1-7 de la consola (y los botones de la GUI).
+PRESETS: dict[str, PresetSpec] = {
+    spec.slug: spec
+    for spec in (
+        PresetSpec("grave", "Grave", (ParamSpec("semitonos", _SEMITONOS, -12, -1, -5, 1, "st"),), _build_grave),
+        PresetSpec("aguda", "Aguda", (ParamSpec("semitonos", _SEMITONOS, 1, 12, 4, 1, "st"),), _build_aguda),
+        PresetSpec("robot", "Robot", (ParamSpec("frecuencia", "Frecuencia", 30, 200, 80, 10, "Hz"),
+                                      ParamSpec("intensidad", "Intensidad", 0.0, 1.0, 1.0, 0.1)), _build_robot),
+        PresetSpec("radio", "Radio/Teléfono", (_INTENSIDAD,), _build_radio),
+        PresetSpec("eco", "Eco/Cueva", (ParamSpec("tamano", "Tamaño", 0.0, 1.0, 0.6, 0.1),
+                                        ParamSpec("mezcla", "Mezcla", 0.0, 1.0, 0.4, 0.1)), _build_eco),
+        PresetSpec("demonio", "Demonio", (ParamSpec("semitonos", _SEMITONOS, -12, -4, -7, 1, "st"),
+                                          _INTENSIDAD), _build_demonio),
+        PresetSpec("ardilla", "Ardilla", (ParamSpec("semitonos", _SEMITONOS, 6, 12, 9, 1, "st"),), _build_ardilla),
+    )
+}
+
+
+def get_preset(slug: str) -> PresetSpec:
+    """Devuelve el preset o lanza ValueError con las opciones válidas."""
+    try:
+        return PRESETS[slug]
+    except KeyError:
+        raise ValueError(f"Preset desconocido '{slug}'. Opciones: {', '.join(PRESETS)}") from None
+
+
+def resolve_params(slug: str, params: Mapping[str, float] | None = None) -> dict[str, float]:
+    """Completa con valores por defecto y valida nombres y rangos (ValueError en español)."""
+    spec = get_preset(slug)
+    by_name = {p.name: p for p in spec.params}
+    resolved = {p.name: float(p.default) for p in spec.params}
+    for name, value in (params or {}).items():
+        param = by_name.get(name)
+        if param is None:
+            raise ValueError(
+                f"Parámetro desconocido '{name}' para el preset '{spec.label}'. "
+                f"Parámetros válidos: {', '.join(by_name)}"
+            )
+        value = float(value)
+        if not param.minimum <= value <= param.maximum:  # también rechaza NaN
+            raise ValueError(
+                f"El parámetro '{name}' del preset '{spec.label}' debe estar entre "
+                f"{param.minimum:g} y {param.maximum:g} (recibido: {value:g})"
+            )
+        resolved[name] = value
+    return resolved
+
+
+def build_preset(
+    slug: str, params: Mapping[str, float] | None, sample_rate: int, max_block: int
+) -> EffectChain:
+    """Construye la cadena de un preset (fuera del hilo de audio). Recorta la salida a [-1, 1]."""
+    resolved = resolve_params(slug, params)
+    stages = PRESETS[slug].build(resolved, sample_rate, max_block)
+    return EffectChain(stages, max_block=max_block)

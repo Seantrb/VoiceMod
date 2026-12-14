@@ -22,6 +22,7 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
   - Cadena: pasa-altos ~130 Hz, recorte suave 200-400 Hz, realce 3-6 kHz controlado por \"brillo\".
   - Mide y reporta la latencia que agrega el preset comparada con los demás.
   - Dime cómo probarlo y qué valores mover si suena a \"ardilla\" (bajar formantes) o si suena a \"hombre agudo\" (subir formantes)."
+- S18 (Voz femenina, aire): user chose "Sí, agrégalo" to: "¿Agrego un cuarto parámetro 'aire' (respiración suave en agudos) para que suene más femenina?" — option text: "0-100, default bajo; suma ruido de respiración filtrado siguiendo tu voz". Formant range stays 0..25 % (user: "No, primero pruebo la combinación B").
 - S14 (Fase 3): "GUI: selección de dispositivos, botones de presets, sliders, bypass, monitoreo on/off, atajo de teclado."
 - S15 (Fase 4): "Empaquetado con PyInstaller y prueba del .exe."
 - S16 (Fase 5): "GitHub Actions + README (instalación de VB-Cable con enlace oficial, configuración en Discord incluyendo apagar Krisp y la cancelación de eco, aviso de SmartScreen) + primer Release v0.1.0."
@@ -33,6 +34,7 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - [x] T3 — S7, S9, S13: Phase 2 presets, hot swap with crossfade, bypass, console hotkeys — design in L8 — worker — commit: phase 2 commit
 - [x] T3 follow-up: review advisories R3-001..R4-002 fixed — commit 757c166
 - [x] T3b — S17: "Voz femenina" preset with separate pitch/formant control — worker — commit: own commit
+- [x] T3c — S18: 'aire' breath param for femenina — worker — commit: own commit
 - [ ] T4 — S14: Phase 3 GUI — pending
 - [ ] T5 — S15: Phase 4 PyInstaller — pending
 - [ ] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending
@@ -101,4 +103,5 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - L9 (evidence): T3 by worker; independent verify (Risk item 4): concurrency stress clean (20k requests vs 292k process calls), crossfade covers all paths. Fixed D1 stale Eco tail on unbypass (audio-thread reset before fade-in), D2 non-ASCII digit hotkey crash, A1 fade-in dip (ramp delayed by incoming latency, equal-power), A2 arg validation before device query. 122 tests pass; real run eco 7.5 s: 0 underruns. Known: phase vocoder output level for pure sines varies with freq/shift (220 Hz +5 st = -8 dB) — listen on real voice.
 - L10 (user, verbatim): see S17 ("Bien antees de Agrega un preset \"Voz femenina\" a effects.py...").
 - L11 (decision/evidence, T3b): pedalboard.PitchShift has no formant control (only semitones; 1.08 s streaming latency). pylibrb 0.1.2 R3 formants: 45-95 ms streaming latency (breaks 80 ms budget). pyworld 0.3.5: whole-signal analysis, >=40-50 ms + 2.8 ms CPU/block, no inter-window state. Chosen: own phase vocoder + cepstral envelope (3 ms lifter) with formant_ratio: 16 ms (unchanged), 0.108 ms CPU/block, no new dependency (packages uninstalled). Preset femenina (key 8): tono 3..8 (5), formantes 0..25 % (15), brillo 0..100 (50). 159 tests pass; real run 0 underruns.
+- L12 (user feedback, verbatim): "Ya la probe pero no suena tan a mujer" / with defaults it sounds like: "Hombre agudo". Suggested trying formantes=25 tono=6 brillo=80 (combination B); user will report back.
 - L2 (decision): streaming uses sounddevice InputStream + per-output ring buffers + OutputStreams (supports monitor as 2nd output; absorbs USB/VB-Cable clock drift; ~1 block extra latency). pedalboard.io.AudioStream rejected: single output only.

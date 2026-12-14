@@ -348,6 +348,86 @@ class RingModulator:
         return out
 
 
+class BreathStage:
+    """Respiración suave en agudos ("aire") que sigue a la voz.
+
+    Suma ruido blanco (Generator propio con semilla fija) filtrado a ~2-8 kHz, con amplitud
+    proporcional a la envolvente de la voz: RMS por bloque de la entrada, suavizada con ataque y
+    liberación, y ganancia en rampa lineal dentro del bloque (sin "zipper noise"). Con la
+    envolvente por debajo de un umbral la compuerta cierra: silencio entra, silencio sale.
+    `amount` va de 0 a 1; con 0 la etapa devuelve la entrada sin tocarla. No agrega latencia
+    (el ruido no está alineado con nada). Buffers preasignados; sólo pedalboard reserva su salida.
+    """
+
+    # Nivel del ruido con amount=1: ~-15 dB respecto de la voz (RMS), medido en la vocal de prueba.
+    _LEVEL_DB = -15.0
+    # RMS del ruido blanco filtrado a 2-8 kHz (~raiz(6/24)): se compensa para fijar el nivel.
+    _BAND_RMS = 0.5
+    _GATE_RMS = 1e-3  # ~-60 dBFS: por debajo no se agrega ruido
+    _ATTACK_S = 0.005
+    _RELEASE_S = 0.04  # al callar, la compuerta cierra en ~0,2 s (sin cola de siseo)
+
+    def __init__(self, amount: float, sample_rate: int, max_block: int, seed: int = 0x5EED) -> None:
+        if not 0.0 <= amount <= 1.0:  # también rechaza NaN
+            raise ValueError(f"amount fuera de rango ({amount}); usa un valor entre 0 y 1")
+        import pedalboard  # import diferido: sólo al construir presets
+
+        self._amount = float(amount)
+        self._scale = self._amount * 10.0 ** (self._LEVEL_DB / 20.0) / self._BAND_RMS
+        self._sr = sample_rate
+        self._rng = np.random.default_rng(seed)
+        self._rng_state = self._rng.bit_generator.state  # para que reset() repita la misma secuencia
+        # Filtro del ruido: 2 pasa-altos a 2 kHz y 2 pasa-bajos a 8 kHz (12 dB/octava cada lado).
+        board = pedalboard.Pedalboard([
+            pedalboard.HighpassFilter(cutoff_frequency_hz=2000.0), pedalboard.HighpassFilter(cutoff_frequency_hz=2000.0),
+            pedalboard.LowpassFilter(cutoff_frequency_hz=8000.0), pedalboard.LowpassFilter(cutoff_frequency_hz=8000.0),
+        ])
+        self._filter = PedalboardStage(board, sample_rate, max_block)
+        self._noise = np.zeros(max_block, dtype=np.float32)
+        self._gain = np.zeros(max_block, dtype=np.float32)
+        self._unit = np.arange(1, max_block + 1, dtype=np.float32)  # 1..n para la rampa lineal
+        self._out = np.zeros(max_block, dtype=np.float32)
+        self._env = 0.0
+        self._last_gain = 0.0
+
+    @property
+    def latency_samples(self) -> int:
+        return 0
+
+    def reset(self) -> None:
+        """Envolvente, rampa y filtro a cero; el ruido vuelve a empezar la misma secuencia."""
+        self._env = 0.0
+        self._last_gain = 0.0
+        self._filter.reset()
+        self._rng.bit_generator.state = self._rng_state
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        if self._amount == 0.0:
+            return block
+        n = len(block)
+        # Envolvente: RMS del bloque con ataque rápido y liberación lenta (coeficiente por bloque).
+        rms = math.sqrt(float(np.dot(block, block)) / n) if n else 0.0
+        tau = self._ATTACK_S if rms > self._env else self._RELEASE_S
+        coef = math.exp(-n / (tau * self._sr))
+        self._env = rms + (self._env - rms) * coef
+        target = self._env * self._scale if self._env >= self._GATE_RMS else 0.0
+        start = self._last_gain
+        self._last_gain = target
+        if target == 0.0 and start == 0.0:
+            return block  # compuerta cerrada: no se suma nada
+        noise = self._noise[:n]
+        self._rng.standard_normal(dtype=np.float32, out=noise)
+        shaped = self._filter.process(noise)
+        # Rampa lineal de la ganancia: start -> target a lo largo del bloque.
+        gain = self._gain[:n]
+        np.multiply(self._unit[:n], (target - start) / n, out=gain)
+        gain += start
+        out = self._out[:n]
+        np.multiply(shaped, gain, out=out)
+        out += block
+        return out
+
+
 class PedalboardStage:
     """Envuelve un `pedalboard.Pedalboard` (o cualquier callable compatible) para streaming.
 
@@ -545,7 +625,12 @@ def _build_femenina(p: Mapping[str, float], sr: int, max_block: int) -> list[Sta
     if presence_db > 0.0:
         plugins.append(pedalboard.PeakFilter(cutoff_frequency_hz=4200.0, gain_db=presence_db, q=0.8))
     # El recorte final a [-1, 1] lo hace EffectChain (build_preset).
-    return [shifter, _board(plugins, sr, max_block)]
+    stages: list[Stage] = [shifter]
+    if p["aire"] > 0.0:
+        # Respiración tras el vocoder (sigue a la voz ya desplazada); el EQ posterior la moldea con brillo.
+        stages.append(BreathStage(p["aire"] / 100.0, sr, max_block))
+    stages.append(_board(plugins, sr, max_block))
+    return stages
 
 
 _SEMITONOS = "Semitonos"
@@ -567,7 +652,8 @@ PRESETS: dict[str, PresetSpec] = {
         PresetSpec("ardilla", "Ardilla", (ParamSpec("semitonos", _SEMITONOS, 6, 12, 9, 1, "st"),), _build_ardilla),
         PresetSpec("femenina", "Voz femenina", (ParamSpec("tono", "Tono", 3, 8, 5, 1, "st"),
                                                 ParamSpec("formantes", "Formantes", 0, 25, 15, 1, "%"),
-                                                ParamSpec("brillo", "Brillo", 0, 100, 50, 5)), _build_femenina),
+                                                ParamSpec("brillo", "Brillo", 0, 100, 50, 5),
+                                                ParamSpec("aire", "Aire", 0, 100, 20, 5)), _build_femenina),
     )
 }
 

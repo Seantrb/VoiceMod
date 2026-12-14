@@ -56,9 +56,10 @@ def test_plus_without_preset_and_unknown_keys_do_nothing() -> None:
 
 def test_key_8_selects_voz_femenina_and_plus_steps_tono() -> None:
     assert handle_key("8", HotkeyState(None, {}, False)) == PresetAction(
-        "femenina", {"tono": 5.0, "formantes": 15.0, "brillo": 50.0})
-    state = HotkeyState("femenina", {"tono": 5.0, "formantes": 15.0, "brillo": 50.0}, False)
-    assert handle_key("+", state) == PresetAction("femenina", {"tono": 6.0, "formantes": 15.0, "brillo": 50.0})
+        "femenina", {"tono": 5.0, "formantes": 15.0, "brillo": 50.0, "aire": 20.0})
+    state = HotkeyState("femenina", {"tono": 5.0, "formantes": 15.0, "brillo": 50.0, "aire": 20.0}, False)
+    assert handle_key("+", state) == PresetAction(
+        "femenina", {"tono": 6.0, "formantes": 15.0, "brillo": 50.0, "aire": 20.0})
 
 
 def test_hotkeys_help_mentions_eight_presets() -> None:

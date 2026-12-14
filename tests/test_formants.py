@@ -1,11 +1,11 @@
-"""Tests del preset "Voz femenina": tono y formantes independientes, brillo, pasa-altos y reset."""
+"""Tests del preset "Voz femenina": tono y formantes independientes, brillo, aire, pasa-altos y reset."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from voicemod.effects import EffectChain, PitchShifter, build_preset
+from voicemod.effects import PRESETS, BreathStage, EffectChain, PitchShifter, build_preset, resolve_params
 
 SR = 48000
 BLOCK = 256
@@ -30,7 +30,7 @@ def _sine(freq: float, seconds: float = 1.0, amp: float = 0.3) -> np.ndarray:
     return (amp * np.sin(2 * np.pi * freq * t)).astype(np.float32)
 
 
-def _run(chain: EffectChain | PitchShifter, signal: np.ndarray, block: int = BLOCK) -> np.ndarray:
+def _run(chain: EffectChain | PitchShifter | BreathStage, signal: np.ndarray, block: int = BLOCK) -> np.ndarray:
     out = np.zeros_like(signal)
     for i in range(0, len(signal), block):
         piece = signal[i:i + block]
@@ -184,7 +184,8 @@ def test_soft_cut_between_200_and_400_hz_is_gentle() -> None:
 
 
 @pytest.mark.parametrize("block", [BLOCK, 100])
-@pytest.mark.parametrize("params", [None, {"tono": 8, "formantes": 25, "brillo": 100}, {"tono": 3, "formantes": 0}])
+@pytest.mark.parametrize("params", [None, {"tono": 8, "formantes": 25, "brillo": 100, "aire": 100},
+                                    {"tono": 3, "formantes": 0, "aire": 0}])
 def test_output_finite_bounded_and_constant_length(block: int, params: dict[str, float] | None) -> None:
     chain = build_preset("femenina", params, SR, BLOCK)
     loud = np.random.default_rng(1).uniform(-1, 1, SR // 2).astype(np.float32)
@@ -218,3 +219,76 @@ def test_reset_clears_state() -> None:
     assert np.max(np.abs(silence)) < 1e-6  # sin cola vieja
     chain.reset()
     assert np.allclose(_run(chain, vowel), fresh, atol=1e-5)
+
+
+# --- aire (S18): respiración suave en agudos que sigue a la voz ----------------------
+
+
+def test_aire_zero_equals_chain_without_breath_stage() -> None:
+    params = resolve_params("femenina", {"aire": 0})
+    without = EffectChain([st for st in PRESETS["femenina"].build(params, SR, BLOCK)
+                           if not isinstance(st, BreathStage)], max_block=BLOCK)
+    vowel = _vowel(0.5)
+    assert np.array_equal(_run(build_preset("femenina", params, SR, BLOCK), vowel), _run(without, vowel))
+
+
+def test_aire_raises_2_8_khz_energy_and_keeps_pitch_and_formants() -> None:
+    vowel = _vowel()
+    dry = _run(build_preset("femenina", {"aire": 0}, SR, BLOCK), vowel)
+    airy = _run(build_preset("femenina", {"aire": 100}, SR, BLOCK), vowel)
+    # El ruido va a 2-8 kHz, pero la vocal de prueba tiene F2 en 2 kHz (2-3 kHz es ~-6,5 dB del total
+    # de la voz): el aumento se mide en 3-8 kHz, donde la respiración es lo que se oye.
+    assert _band_energy(airy, 2000, 8000) > _band_energy(dry, 2000, 8000)
+    gain_db = 10 * np.log10(_band_energy(airy, 3000, 8000) / _band_energy(dry, 3000, 8000))
+    assert gain_db > 3.0
+    # La respiración queda muy por debajo de la voz (energía total del ruido agregado).
+    added_db = 10 * np.log10(np.sum((airy - dry) ** 2) / np.sum(dry**2))
+    assert -24.0 < added_db < -10.0
+    assert _fundamental(airy, F0_UP) == pytest.approx(_fundamental(dry, F0_UP), rel=0.01)
+    d1, d2 = _envelope_peaks(dry, F0_UP)
+    a1, a2 = _envelope_peaks(airy, F0_UP)
+    assert a1 / d1 == pytest.approx(1.0, abs=0.05)
+    assert a2 / d2 == pytest.approx(1.0, abs=0.05)
+
+
+@pytest.mark.parametrize("block", [BLOCK, 100])
+def test_aire_silence_in_silence_out(block: int) -> None:
+    chain = build_preset("femenina", {"aire": 100}, SR, BLOCK)
+    assert np.max(np.abs(_run(chain, np.zeros(SR // 2, dtype=np.float32), block))) < 1e-4
+    # Tras hablar, el silencio vuelve a ser silencio (la compuerta cierra, sin siseo constante).
+    _run(chain, _vowel(0.5), block)
+    tail = _run(chain, np.zeros(SR // 2, dtype=np.float32), block)
+    assert np.max(np.abs(tail[SR // 4:])) < 1e-4
+
+
+def test_breath_follows_voice_envelope() -> None:
+    def added_rms(amp: float) -> float:
+        stage = BreathStage(1.0, SR, BLOCK)
+        voice = _vowel(0.5) * amp
+        return float(np.sqrt(np.mean((_run(stage, voice) - voice)[SR // 8:] ** 2)))
+
+    loud, quiet = added_rms(1.0), added_rms(0.25)
+    assert quiet > 0
+    assert loud / quiet == pytest.approx(4.0, rel=0.25)
+
+
+def test_breath_stage_zero_amount_is_identity_and_has_no_latency() -> None:
+    stage = BreathStage(0.0, SR, BLOCK)
+    vowel = _vowel(0.2)
+    assert np.array_equal(_run(stage, vowel), vowel)
+    assert BreathStage(1.0, SR, BLOCK).latency_samples == 0
+
+
+def test_breath_stage_rejects_invalid_amount() -> None:
+    for bad in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="amount"):
+            BreathStage(bad, SR, BLOCK)
+
+
+def test_breath_stage_reset_restores_fresh_behaviour() -> None:
+    vowel = _vowel(0.5)
+    fresh = _run(BreathStage(1.0, SR, BLOCK), vowel)
+    stage = BreathStage(1.0, SR, BLOCK)
+    _run(stage, _vowel(0.3))
+    stage.reset()
+    assert np.array_equal(_run(stage, vowel), fresh)

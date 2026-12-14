@@ -29,7 +29,7 @@ python -m voicemod --list-presets          # presets with their parameters and r
 python -m voicemod --preset robot --yes    # robot voice with default parameters
 python -m voicemod --preset grave --param semitonos=-8 --yes
 python -m voicemod --preset eco --param tamano=0.9 --param mezcla=0.5 --yes
-python -m voicemod --preset femenina --param formantes=18 --param brillo=60 --yes
+python -m voicemod --preset femenina --param formantes=18 --param brillo=60 --param aire=30 --yes
 ```
 
 | Option | Meaning |
@@ -63,18 +63,23 @@ with `--pitch`) exit with code 2 and a message, without touching the config.
 | 5 | `eco` | Eco/Cueva | `tamano` 0..1 (0.6), `mezcla` 0..1 (0.4) | delay + reverb |
 | 6 | `demonio` | Demonio | `semitonos` -12..-4 (-7), `intensidad` 0..1 (0.5) | pitch down + distortion + low-pass (3 kHz) |
 | 7 | `ardilla` | Ardilla | `semitonos` 6..12 (9) | pitch up + high-pass (200 Hz) |
-| 8 | `femenina` | Voz femenina | `tono` 3..8 st (5), `formantes` 0..25 % (15), `brillo` 0..100 (50) | pitch up with independent formant shift + high-pass (130 Hz) + soft cut at 300 Hz + presence boost 3-6 kHz (0 to +6 dB by `brillo`) |
+| 8 | `femenina` | Voz femenina | `tono` 3..8 st (5), `formantes` 0..25 % (15), `brillo` 0..100 (50), `aire` 0..100 (20) | pitch up with independent formant shift + soft breath noise (2-8 kHz, follows your voice, by `aire`) + high-pass (130 Hz) + soft cut at 300 Hz + presence boost 3-6 kHz (0 to +6 dB by `brillo`) |
 
 #### Voz femenina: tuning
 
 `tono` raises the pitch (semitones). `formantes` moves the spectral envelope (the vocal tract
 "size") up independently of the pitch: `0` keeps your own formants, `15` (default) sounds like a
-shorter vocal tract. `brillo` adds presence/air at 3-6 kHz. All three run in the same phase
-vocoder as the other pitch presets, so the preset adds the same 16 ms (768 samples at 48 kHz).
+shorter vocal tract. `brillo` adds presence at 3-6 kHz. `aire` adds a soft breath noise in the
+highs (2-8 kHz) whose level follows your voice: it is silent when you are silent (no constant
+hiss), `0` adds nothing and `100` sits about 15 dB below the voice. Pitch and formants run in the
+same phase vocoder as the other pitch presets, and the breath adds no delay, so the preset adds
+the same 16 ms (768 samples at 48 kHz).
 
 - Sounds like a chipmunk ("ardilla") -> lower `formantes` (e.g. 8-10) and/or `tono` (4).
 - Sounds like a man speaking high ("hombre agudo") -> raise `formantes` (18-22), keep `tono` at 5-6.
 - Too dull or muffled -> raise `brillo`; harsh "s" sounds -> lower it.
+- Still sounds male or harsh -> `aire` 20-40 softens the voice (suaviza); higher values sound
+  whispered (susurrado).
 
 Try it: `python -m voicemod --preset femenina --yes`, speak, then press `+`/`-` to step `tono`.
 

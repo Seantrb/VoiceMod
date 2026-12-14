@@ -146,6 +146,7 @@ def test_list_presets_shows_labels_params_and_ranges(capsys: pytest.CaptureFixtu
         (["--preset", "grave", "--pitch", "3"], "--preset y --pitch"),
         (["--param", "semitonos=-3"], "--param"),
         (["--preset", "femenina", "--param", "formantes=30"], "'formantes'"),
+        (["--preset", "femenina", "--param", "aire=150"], "'aire'"),
     ],
 )
 def test_invalid_preset_usage_exits_2_without_writing_config(
@@ -177,12 +178,18 @@ def test_preset_with_params_runs_and_is_remembered(
     assert "Preset: Robot (frecuencia=120 Hz, intensidad=1)" in capsys.readouterr().out
 
 
-def test_femenina_preset_runs_with_three_params_and_is_remembered(
+def test_femenina_preset_runs_with_four_params_and_is_remembered(
     fake_engine: type[FakeEngine], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert cli.main(["--yes", "--preset", "femenina", "--param", "formantes=10", "--param", "brillo=80"]) == 0
-    assert "Preset: Voz femenina (tono=5 st, formantes=10 %, brillo=80)" in capsys.readouterr().out
-    assert _config(tmp_path)["preset_params"] == {"tono": 5.0, "formantes": 10.0, "brillo": 80.0}
+    argv = ["--yes", "--preset", "femenina", "--param", "formantes=10", "--param", "brillo=80", "--param", "aire=35"]
+    assert cli.main(argv) == 0
+    assert "Preset: Voz femenina (tono=5 st, formantes=10 %, brillo=80, aire=35)" in capsys.readouterr().out
+    assert _config(tmp_path)["preset_params"] == {"tono": 5.0, "formantes": 10.0, "brillo": 80.0, "aire": 35.0}
+
+
+def test_list_presets_shows_aire_param(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["--list-presets"]) == 0
+    assert "aire: 0 a 100 (por defecto 20)" in capsys.readouterr().out
 
 
 def test_hotkeys_switch_preset_step_param_and_toggle_bypass(

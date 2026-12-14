@@ -13,7 +13,12 @@ App que captura el micrófono, aplica efectos de voz en tiempo real y envía el 
 
 ## Stack
 - Audio: pedalboard (Spotify) para efectos. Streaming en tiempo real: **sounddevice + numpy** (ver "Decisión de audio").
-- GUI (fase 3): customtkinter.
+- GUI (fase 3): **pywebview** (ventana nativa con HTML/CSS/JS sobre Edge WebView2) — cambio decidido por el
+  usuario para lograr el estilo "liquid glass" real con CSS `backdrop-filter` (customtkinter no puede: Tk no
+  tiene transparencia por widget ni desenfoque de fondo). Funciona en Windows 10 y 11; si falta el runtime de
+  WebView2, la app debe avisar con un mensaje claro y el enlace oficial de Microsoft. El vidrio desenfoca el
+  fondo propio de la app (no el escritorio) para verse igual en W10 y W11. El motor de audio no cambia: la
+  GUI habla con un controlador Python (expuesto a JS con la API de pywebview).
 - Atajo de teclado global (fase 3): pynput.
 - Empaquetado (fase 4): PyInstaller, modo onefile, sin consola.
 - CI (fase 5): GitHub Actions en windows-latest que compile el .exe al hacer push de un tag v* y lo adjunte a un GitHub Release.

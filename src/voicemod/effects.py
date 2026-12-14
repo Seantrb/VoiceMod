@@ -283,14 +283,19 @@ class PedalboardStage:
     llaman con `reset=False`. Esta etapa siempre devuelve exactamente `len(block)` muestras:
     acumula la salida en un FIFO preasignado y, si falta audio, antepone silencio una única vez
     (esa espera queda reportada en `latency_samples`).
+
+    La latencia conocida (`expected_latency` o la mayor medida) se conserva tras `reset()`: el FIFO
+    arranca con ese silencio, así no crece en cada reset y `ChainSwitcher` retrasa bien su rampa.
     """
 
-    def __init__(self, board: Callable[..., np.ndarray], sample_rate: int, max_block: int) -> None:
+    def __init__(
+        self, board: Callable[..., np.ndarray], sample_rate: int, max_block: int, expected_latency: int = 0
+    ) -> None:
         self._board = board
         self._sample_rate = float(sample_rate)
-        self._fifo = np.zeros(4 * max_block, dtype=np.float32)
-        self._len = 0
-        self._latency = 0
+        self._fifo = np.zeros(4 * max_block + expected_latency, dtype=np.float32)
+        self._latency = expected_latency
+        self._len = expected_latency  # el FIFO ya contiene ese silencio inicial
         self._out = np.zeros(max_block, dtype=np.float32)
 
     @property
@@ -298,12 +303,12 @@ class PedalboardStage:
         return self._latency
 
     def reset(self) -> None:
-        """Borra colas de delay/reverb del board y el FIFO propio (la latencia se vuelve a medir)."""
+        """Borra colas de delay/reverb del board y vuelve a llenar el FIFO con la latencia conocida."""
         reset = getattr(self._board, "reset", None)
         if reset is not None:
             reset()
-        self._len = 0
-        self._latency = 0
+        self._fifo[: self._latency] = 0.0
+        self._len = self._latency
 
     def process(self, block: np.ndarray) -> np.ndarray:
         n = len(block)

@@ -73,6 +73,8 @@ class FakeEngine:
         self.chain = chain
         self.chains: list[object] = [chain]
         self.bypass_calls: list[bool] = []
+        self.failed_switches = 0
+        self.fail_next_switch = False
         self.underruns = self.overruns = self.callback_errors = self.status_flags = 0
         FakeEngine.instances.append(self)
 
@@ -84,6 +86,8 @@ class FakeEngine:
 
     def set_chain(self, chain: object) -> None:
         self.chains.append(chain)
+        if self.fail_next_switch:  # simula que el hilo de audio descartó la cadena nueva
+            self.failed_switches += 1
 
     def set_bypass(self, enabled: bool) -> None:
         self.bypass_calls.append(enabled)
@@ -199,3 +203,86 @@ def test_invalid_preset_is_reported_even_if_portaudio_fails(
     assert "Preset desconocido 'gato'" in capsys.readouterr().out
     assert cli.main(["--yes", "--pitch", "40"]) == 2
     assert not (tmp_path / "voicemod" / "config.json").exists()
+
+
+def test_explicit_preset_starts_from_defaults_but_resume_keeps_saved_params(
+    fake_engine: type[FakeEngine], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["--yes", "--preset", "robot", "--param", "frecuencia=120"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--yes", "--preset", "robot"]) == 0
+    assert "Preset: Robot (frecuencia=80 Hz, intensidad=1)" in capsys.readouterr().out
+    assert _config(tmp_path)["preset_params"] == {"frecuencia": 80.0, "intensidad": 1.0}
+    cli.main(["--yes", "--preset", "robot", "--param", "frecuencia=120"])
+    capsys.readouterr()
+    assert cli.main(["--yes"]) == 0
+    assert "Preset: Robot (frecuencia=120 Hz, intensidad=1)" in capsys.readouterr().out
+
+
+def test_preset_key_during_bypass_turns_bypass_off(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli, "KeyReader", lambda: ScriptedKeys(["b", "2", "b"]))
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    engine = fake_engine.instances[0]
+    # b activa, 2 lo desactiva al elegir Aguda, y el siguiente b vuelve a activarlo (el estado quedó apagado).
+    assert engine.bypass_calls == [True, False, True]
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines.index("Bypass: desactivado") < lines.index("Preset: Aguda (semitonos=4 st)")
+
+
+def test_failed_switch_on_audio_thread_is_logged(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def keys() -> ScriptedKeys:
+        fake_engine.instances[0].fail_next_switch = True
+        return ScriptedKeys(["3", "x"])
+
+    monkeypatch.setattr(cli, "KeyReader", keys)
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    out = capsys.readouterr().out
+    assert "No se pudo aplicar el cambio de efecto" in out
+    out.encode("cp1252")
+
+
+def test_config_save_error_during_hotkey_does_not_end_session(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real_save = cli.save_config
+    calls = [0]
+
+    def flaky_save(cfg: object, path: object = None) -> None:
+        calls[0] += 1
+        if calls[0] > 1:
+            raise OSError("disco lleno")
+        real_save(cfg)
+
+    monkeypatch.setattr(cli, "save_config", flaky_save)
+    monkeypatch.setattr(cli, "KeyReader", lambda: ScriptedKeys(["3", "+"]))
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    assert len(fake_engine.instances[0].chains) == 3  # la segunda tecla también se aplicó
+    assert "No se pudo guardar la configuración: disco lleno" in capsys.readouterr().out
+
+
+def test_chain_build_error_during_hotkey_keeps_current_preset(
+    fake_engine: type[FakeEngine], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    real_build = cli.build_preset
+    calls = [0]
+
+    def flaky_build(*args: object) -> object:
+        calls[0] += 1
+        if calls[0] > 1:
+            raise ImportError("pedalboard no disponible")
+        return real_build(*args)
+
+    monkeypatch.setattr(cli, "build_preset", flaky_build)
+    monkeypatch.setattr(cli, "KeyReader", lambda: ScriptedKeys(["3", "+", "b"]))
+    assert cli.main(["--yes", "--preset", "grave"]) == 0
+    engine = fake_engine.instances[0]
+    assert len(engine.chains) == 1 and engine.bypass_calls == [True]
+    out = capsys.readouterr().out
+    assert "No se pudo aplicar el preset Robot: pedalboard no disponible" in out
+    # '+' sigue actuando sobre Grave (el preset vigente), no sobre Robot.
+    assert "No se pudo aplicar el preset Grave: pedalboard no disponible" in out

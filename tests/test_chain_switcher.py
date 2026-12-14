@@ -219,3 +219,50 @@ def test_incoming_ramp_waits_for_the_new_chain_latency() -> None:
     assert np.allclose(out[:latency], 0.5)  # la vieja sigue entera mientras la nueva no suena
     assert out[latency + FADE // 2] < 0.5
     assert np.allclose(out[latency + FADE:], -0.5)
+
+
+# --- R4-001: una cadena entrante que falla no congela el switcher ------------------------
+
+
+class FailingStage(ConstStage):
+    """Etapa que lanza en process() o en reset()."""
+
+    def __init__(self, fail_process: bool = False, fail_reset: bool = False) -> None:
+        super().__init__(0.9)
+        self._fail_process = fail_process
+        self._fail_reset = fail_reset
+
+    def reset(self) -> None:
+        if self._fail_reset:
+            raise RuntimeError("reset roto")
+
+    def process(self, block: np.ndarray) -> np.ndarray:
+        if self._fail_process:
+            raise RuntimeError("process roto")
+        return super().process(block)
+
+
+def test_failing_incoming_process_is_abandoned_and_later_requests_apply() -> None:
+    old, _ = _const_chain(0.5)
+    good, _ = _const_chain(-0.5)
+    switcher = ChainSwitcher(old, SR, BLOCK)
+    assert switcher.failed_switches == 0
+    switcher.request(EffectChain([FailingStage(fail_process=True)]))
+    out = _run(switcher, 4)
+    assert np.allclose(out, 0.5)  # sigue sonando la cadena actual
+    assert switcher.failed_switches == 1
+    assert switcher.active_chain is old
+    switcher.request(good)
+    assert np.allclose(_run(switcher, 10)[-BLOCK:], -0.5)
+    assert switcher.failed_switches == 1
+
+
+def test_failing_reset_abandons_chain_but_next_request_is_consumed() -> None:
+    old, _ = _const_chain(0.5)
+    good, _ = _const_chain(-0.5)
+    switcher = ChainSwitcher(old, SR, BLOCK)
+    switcher.request(EffectChain([FailingStage(fail_reset=True)]))
+    assert np.allclose(_run(switcher, 2), 0.5)
+    assert switcher.failed_switches == 1
+    switcher.request(good)
+    assert np.allclose(_run(switcher, 10)[-BLOCK:], -0.5)

@@ -47,7 +47,8 @@ python -m voicemod --preset eco --param tamano=0.9 --param mezcla=0.5 --yes
 
 Press **Ctrl+C** to stop. The last selection (devices, block size, pitch or preset and its
 parameters) is saved to `%APPDATA%\voicemod\config.json`; running without `--pitch`/`--preset`
-resumes it. Invalid values (unknown preset or parameter, out-of-range value, `--preset` together
+resumes it, including the saved parameters. An explicit `--preset NAME` always starts from that
+preset's default parameters (plus any `--param`). Invalid values (unknown preset or parameter, out-of-range value, `--preset` together
 with `--pitch`) exit with code 2 and a message, without touching the config.
 
 ### Presets
@@ -71,7 +72,9 @@ with `--pitch`) exit with code 2 and a message, without touching the config.
 | `+` / `-` | Step the preset's first parameter (stays within its range) |
 | `Ctrl+C` | Stop |
 
-Every change crossfades over ~30 ms (no clicks, no audio gap) and is logged.
+Every change crossfades over ~30 ms (no clicks, no audio gap) and is logged. If a change cannot
+be applied (the new effect fails to build or to run, or the config cannot be saved), a warning is
+logged and the current effect keeps playing; the session never stops because of a hotkey.
 
 In Discord: *User Settings → Voice & Video → Input Device → CABLE Output (VB-Audio Virtual Cable)*.
 

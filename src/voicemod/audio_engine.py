@@ -182,6 +182,8 @@ class ChainSwitcher:
     - La cadena entrante se resetea en el hilo de audio justo antes del fade (al volver del
       bypass no repite la cola vieja de un eco) y su rampa empieza recién tras su latencia:
       mientras la cadena nueva todavía entrega silencio, la vieja sigue a ganancia completa.
+    - Si la cadena entrante lanza en `reset()` o `process()`, se abandona, sigue la actual y se
+      suma `failed_switches` (el hilo principal lo lee y avisa). Los pedidos siguientes se atienden.
     - `set_bypass(True)` hace crossfade a una cadena vacía (voz normal); `set_bypass(False)`
       vuelve a la última cadena pedida.
     """
@@ -198,6 +200,8 @@ class ChainSwitcher:
         self._fade_pos = 0
         self._fade_delay = 0
         self._max_block = max_block
+        # Cambios abandonados porque la cadena nueva falló en el hilo de audio (sólo lo escribe ese hilo).
+        self.failed_switches = 0
         # Buffers preasignados del callback.
         self._ramp = np.arange(1, max_block + 1, dtype=np.float32)
         self._input = np.zeros(max_block, dtype=np.float32)
@@ -244,10 +248,14 @@ class ChainSwitcher:
             # Pedir la cadena que ya suena no hace nada (procesarla dos veces rompería su estado).
             if pending is not None and pending is not self._current:
                 # Sólo este hilo procesa las cadenas: resetear aquí no compite con process().
-                pending.reset()
-                self._next = pending
-                self._fade_pos = 0
-                self._fade_delay = pending.latency_samples
+                try:
+                    pending.reset()
+                    self._fade_delay = pending.latency_samples
+                except Exception:  # noqa: BLE001 - nunca romper el hilo de audio: se abandona el cambio
+                    self.failed_switches += 1
+                else:
+                    self._next = pending
+                    self._fade_pos = 0
         # Copia contigua de la entrada: ambas cadenas leen lo mismo y pedalboard la acepta tal cual.
         x = self._input[:n]
         x[:] = block
@@ -255,7 +263,12 @@ class ChainSwitcher:
             return self._current.process(x)
         old = self._old[:n]
         old[:] = self._current.process(x)
-        new = self._next.process(x)
+        try:
+            new = self._next.process(x)
+        except Exception:  # noqa: BLE001 - la cadena nueva falló: se abandona y sigue la actual
+            self.failed_switches += 1
+            self._next = None
+            return old
         # Avance del fade en [0, 1]: (pos + 1 .. pos + n - retardo) / fade_len, recortado.
         gain = self._gain[:n]
         np.add(self._ramp[:n], self._fade_pos - self._fade_delay, out=gain)
@@ -419,6 +432,11 @@ class AudioEngine:
     @property
     def bypass(self) -> bool:
         return self._switcher.bypass
+
+    @property
+    def failed_switches(self) -> int:
+        """Cambios de preset/bypass abandonados porque la cadena nueva falló en el hilo de audio."""
+        return self._switcher.failed_switches
 
     # --- estado ----------------------------------------------------------------------
 

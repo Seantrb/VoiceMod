@@ -199,19 +199,25 @@ def _remembered_params(slug: str, cfg: AppConfig) -> dict[str, float]:
 
 
 def resolve_selection(args: argparse.Namespace, cfg: AppConfig) -> VoiceSelection:
-    """--preset/--pitch explícitos > preset recordado > tono recordado. ValueError si algo no vale."""
+    """--preset/--pitch explícitos > preset recordado > tono recordado. ValueError si algo no vale.
+
+    Un `--preset` explícito parte de los valores por defecto (+ `--param`); los parámetros
+    guardados sólo se usan al retomar el preset recordado sin `--preset` ni `--pitch`.
+    """
     if args.preset is not None and args.pitch is not None:
         raise ValueError("--preset y --pitch no se pueden usar juntos: elige un preset o un cambio de tono.")
     overrides = dict(parse_param(text) for text in args.param or ())
     slug = args.preset
+    base: dict[str, float] = {}
     if slug is None and args.pitch is None and cfg.preset is not None:
         if cfg.preset in PRESETS:
             slug = cfg.preset
+            base = _remembered_params(slug, cfg)
         else:
             logger.warning("Se ignora el preset guardado desconocido '%s'.", cfg.preset)
     if slug is not None:
         get_preset(slug)  # valida el nombre antes de mirar los parámetros
-        params = resolve_params(slug, {**_remembered_params(slug, cfg), **overrides})
+        params = resolve_params(slug, {**base, **overrides})
         return VoiceSelection(slug, params, cfg.pitch_semitones)
     if overrides:
         raise ValueError("--param necesita un preset: usa --preset NOMBRE (ver --list-presets).")
@@ -244,8 +250,8 @@ def _apply_action(
     new = VoiceSelection(action.slug, dict(action.params), selection.pitch)
     try:
         chain = new.build_chain(sample_rate, blocksize)
-    except ValueError as exc:  # no debería pasar: handle_key respeta los rangos
-        logger.error("No se pudo aplicar el preset: %s", exc)
+    except Exception as exc:  # noqa: BLE001 - una tecla nunca debe cortar la sesión de audio
+        logger.warning("No se pudo aplicar el preset %s: %s", PRESETS[action.slug].label, exc)
         return selection, bypass
     engine.set_chain(chain)
     if bypass:
@@ -274,6 +280,7 @@ def _run_loop(
 ) -> None:
     """Bucle principal: atajos de teclado y vigilancia del audio hasta Ctrl+C o un corte."""
     bypass = False
+    failed_seen = engine.failed_switches
     while True:
         time.sleep(POLL_INTERVAL_S)
         for key in reader.read_keys():
@@ -284,6 +291,10 @@ def _run_loop(
             logger.debug("Latencia estimada: %s", engine.latency_report().describe())
             if isinstance(action, PresetAction):
                 remember(selection)
+        if engine.failed_switches != failed_seen:
+            failed_seen = engine.failed_switches
+            logger.warning("No se pudo aplicar el cambio de efecto en el audio (la cadena nueva falló); "
+                           "sigue sonando el efecto anterior.")
         problem = engine.check_health()
         if problem:
             raise _AudioLost(problem)
@@ -362,9 +373,13 @@ def run(args: argparse.Namespace) -> int:
                            LATENCY_TARGET_MS)
 
         def remember(sel: VoiceSelection) -> None:
-            save_config(AppConfig(input_device=mic.name, output_device=out.name, blocksize=blocksize,
-                                  sample_rate=sample_rate, pitch_semitones=sel.pitch,
-                                  preset=sel.preset, preset_params=dict(sel.params)))
+            # No poder guardar la config nunca corta la sesión de audio.
+            try:
+                save_config(AppConfig(input_device=mic.name, output_device=out.name, blocksize=blocksize,
+                                      sample_rate=sample_rate, pitch_semitones=sel.pitch,
+                                      preset=sel.preset, preset_params=dict(sel.params)))
+            except OSError as exc:
+                logger.warning("No se pudo guardar la configuración: %s", exc)
 
         remember(selection)
         logger.info("Procesando audio... pulsa Ctrl+C para salir.")

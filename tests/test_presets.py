@@ -207,3 +207,28 @@ def test_pedalboard_stage_with_real_plugin_keeps_length() -> None:
     stage = PedalboardStage(pedalboard.Pedalboard([pedalboard.LowpassFilter(3000)]), SR, BLOCK)
     for n in (BLOCK, 100, 1):
         assert len(stage.process(np.zeros(n, dtype=np.float32))) == n
+
+
+class ResettableShortFirstBoard(ShortFirstBoard):
+    """Igual que ShortFirstBoard, pero `reset()` vuelve a entregar menos muestras en el primer bloque."""
+
+    def reset(self) -> None:
+        self._held = np.zeros(0, dtype=np.float32)
+        self.calls = 0
+
+
+def test_pedalboard_stage_reset_keeps_known_latency() -> None:
+    delay = 64
+    stage = PedalboardStage(ResettableShortFirstBoard(delay), SR, BLOCK)
+    rng = np.random.default_rng(5)
+    for _ in range(4):
+        stage.process(rng.uniform(-0.5, 0.5, BLOCK).astype(np.float32))
+    measured = stage.latency_samples
+    assert measured == delay
+    stage.reset()
+    assert stage.latency_samples == measured  # lo lee ChainSwitcher justo después del reset
+    signal = rng.uniform(-0.5, 0.5, BLOCK * 6).astype(np.float32)
+    out = np.concatenate([stage.process(signal[i:i + BLOCK]).copy() for i in range(0, len(signal), BLOCK)])
+    assert stage.latency_samples == measured  # no se acumula latencia extra tras el reset
+    assert np.allclose(out[:delay], 0.0)
+    assert np.allclose(out[delay:], signal[:-delay])

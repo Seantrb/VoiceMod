@@ -1,8 +1,8 @@
-"""CLI de consola (Fases 1 y 2).
+"""CLI de consola (Fases 1 y 2, más el preset "Voz femenina").
 
 Lista dispositivos, elige entrada (preselecciona "ROG Delta") y salida (preselecciona
 "CABLE Input"), aplica un cambio de tono o un preset de efectos y reporta la latencia estimada.
-Mientras corre, las teclas 1-7 cambian de preset, b/0 activan el bypass y +/- ajustan el primer
+Mientras corre, las teclas 1-8 cambian de preset, b/0 activan el bypass y +/- ajustan el primer
 parámetro del preset (cambios en caliente con crossfade). Ctrl+C sale limpio.
 """
 

@@ -3,7 +3,7 @@
 - `handle_key` es una función pura: tecla + estado -> acción (fácil de testear).
 - `KeyReader` lee teclas sin bloquear con `msvcrt` (sólo Windows; en otros sistemas no hace nada).
 
-Teclas: 1-7 eligen un preset (en el orden de `PRESETS`, con parámetros por defecto),
+Teclas: 1-8 eligen un preset (en el orden de `PRESETS`, con parámetros por defecto),
 b/0 activan o desactivan el bypass, +/- mueven el primer parámetro del preset un paso.
 El atajo global (pynput) llega en la Fase 3.
 """
@@ -26,7 +26,7 @@ try:  # msvcrt sólo existe en Windows
 except ImportError:  # pragma: no cover - depende del sistema
     msvcrt = None
 
-HOTKEYS_HELP = "Teclas: 1-7 presets | b/0 bypass | +/- ajustar parámetro | Ctrl+C salir"
+HOTKEYS_HELP = "Teclas: 1-8 presets | b/0 bypass | +/- ajustar parámetro | Ctrl+C salir"
 
 # Prefijos de teclas especiales (flechas, F1...) en msvcrt: les sigue un segundo código.
 _SPECIAL_PREFIXES = ("\x00", "\xe0")
@@ -62,7 +62,7 @@ Action = PresetAction | BypassAction | None
 def handle_key(key: str, state: HotkeyState) -> Action:
     """Traduce una tecla a una acción; devuelve None si la tecla no cambia nada."""
     slugs = list(PRESETS)
-    # Sólo dígitos ASCII: '²' o '٣' también son isdigit() pero int() falla o no es la tecla 1-7.
+    # Sólo dígitos ASCII: '²' o '٣' también son isdigit() pero int() falla o no es la tecla 1-8.
     if len(key) == 1 and "1" <= key <= "9" and int(key) <= len(slugs):
         spec = PRESETS[slugs[int(key) - 1]]
         return PresetAction(spec.slug, {p.name: float(p.default) for p in spec.params})

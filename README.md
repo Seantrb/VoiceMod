@@ -4,7 +4,7 @@ Real-time voice modulator for Windows: captures your microphone, applies voice e
 sends the result to a virtual microphone ([VB-Cable](https://vb-audio.com/Cable/)) that you
 select in Discord as "CABLE Output".
 
-> Status: **Phase 2 — console prototype with presets** (pitch shift, 7 voice presets, hot swap
+> Status: **Phase 2 — console prototype with presets** (pitch shift, 8 voice presets, hot swap
 > with crossfade, bypass and console hotkeys). GUI and the `.exe` release come in later phases.
 
 ## Requirements
@@ -29,6 +29,7 @@ python -m voicemod --list-presets          # presets with their parameters and r
 python -m voicemod --preset robot --yes    # robot voice with default parameters
 python -m voicemod --preset grave --param semitonos=-8 --yes
 python -m voicemod --preset eco --param tamano=0.9 --param mezcla=0.5 --yes
+python -m voicemod --preset femenina --param formantes=18 --param brillo=60 --yes
 ```
 
 | Option | Meaning |
@@ -36,7 +37,7 @@ python -m voicemod --preset eco --param tamano=0.9 --param mezcla=0.5 --yes
 | `--list-devices` | List devices and exit |
 | `--input`, `--output` | Device index or part of its name (defaults: `ROG Delta`, `CABLE Input`) |
 | `--pitch` | Pitch shift in semitones, -24..24 (0 = original voice); cannot be combined with `--preset` |
-| `--preset` | Voice preset: `grave`, `aguda`, `robot`, `radio`, `eco`, `demonio`, `ardilla`; cannot be combined with `--pitch` |
+| `--preset` | Voice preset: `grave`, `aguda`, `robot`, `radio`, `eco`, `demonio`, `ardilla`, `femenina`; cannot be combined with `--pitch` |
 | `--param` | Preset parameter as `nombre=valor` (repeatable), e.g. `--param semitonos=-5` |
 | `--list-presets` | List presets with their parameters and ranges, and exit |
 | `--blocksize` | Audio block size in samples (default 256) |
@@ -62,12 +63,26 @@ with `--pitch`) exit with code 2 and a message, without touching the config.
 | 5 | `eco` | Eco/Cueva | `tamano` 0..1 (0.6), `mezcla` 0..1 (0.4) | delay + reverb |
 | 6 | `demonio` | Demonio | `semitonos` -12..-4 (-7), `intensidad` 0..1 (0.5) | pitch down + distortion + low-pass (3 kHz) |
 | 7 | `ardilla` | Ardilla | `semitonos` 6..12 (9) | pitch up + high-pass (200 Hz) |
+| 8 | `femenina` | Voz femenina | `tono` 3..8 st (5), `formantes` 0..25 % (15), `brillo` 0..100 (50) | pitch up with independent formant shift + high-pass (130 Hz) + soft cut at 300 Hz + presence boost 3-6 kHz (0 to +6 dB by `brillo`) |
+
+#### Voz femenina: tuning
+
+`tono` raises the pitch (semitones). `formantes` moves the spectral envelope (the vocal tract
+"size") up independently of the pitch: `0` keeps your own formants, `15` (default) sounds like a
+shorter vocal tract. `brillo` adds presence/air at 3-6 kHz. All three run in the same phase
+vocoder as the other pitch presets, so the preset adds the same 16 ms (768 samples at 48 kHz).
+
+- Sounds like a chipmunk ("ardilla") -> lower `formantes` (e.g. 8-10) and/or `tono` (4).
+- Sounds like a man speaking high ("hombre agudo") -> raise `formantes` (18-22), keep `tono` at 5-6.
+- Too dull or muffled -> raise `brillo`; harsh "s" sounds -> lower it.
+
+Try it: `python -m voicemod --preset femenina --yes`, speak, then press `+`/`-` to step `tono`.
 
 ### Hotkeys (while running, in the console window)
 
 | Key | Action |
 | --- | --- |
-| `1`-`7` | Switch to that preset (default parameters) — also turns bypass off |
+| `1`-`8` | Switch to that preset (default parameters) — also turns bypass off |
 | `b` or `0` | Toggle bypass (normal voice); turning it off restores the last preset |
 | `+` / `-` | Step the preset's first parameter (stays within its range) |
 | `Ctrl+C` | Stop |

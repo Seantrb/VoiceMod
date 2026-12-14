@@ -24,6 +24,15 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 MAX_SEMITONES = 24.0
+# Rango admitido para el factor de formantes (1.0 = preservar la envolvente de la voz original).
+MIN_FORMANT_RATIO = 0.5
+MAX_FORMANT_RATIO = 2.0
+# Corte del lifter cepstral en segundos de "quefrencia" (144 coeficientes a 48 kHz): debe quedar por
+# debajo del periodo de la voz de entrada (F0 < ~330 Hz; una voz masculina va de ~85 a ~180 Hz) para
+# que la ondulación de los armónicos quede fuera de la envolvente. Medido con una vocal sintética:
+# con 1,4 ms la envolvente es tan lisa que el pico de F1 sigue al tono; con 3 ms F1/F2 quedan
+# dentro de ±5 % al preservar y a ~+20 % con formant_ratio=1.2.
+LIFTER_SECONDS = 0.003
 
 
 class Stage(Protocol):
@@ -44,15 +53,25 @@ class PitchShifter:
     cada bin a partir de la diferencia de fase, se mueven los bins multiplicando su
     frecuencia por `ratio` y se resintetiza acumulando fase (overlap-add).
 
+    Formantes (`formant_ratio`): con `None` (por defecto) la envolvente espectral se mueve junto
+    con el tono (voz "ardilla"). Con un número, el tono y los formantes quedan independientes:
+    por hop se estima la envolvente con un lifter cepstral (log|X| -> cepstro -> se conservan
+    sólo los coeficientes de baja quefrencia -> exp), se "blanquea" el espectro dividiéndolo por
+    ella, se desplaza esa estructura fina (armónicos) por `ratio` y se vuelve a multiplicar por la
+    envolvente estirada `formant_ratio` veces (1.0 = formantes preservados; 1.2 = 20 % más arriba).
+    No agrega latencia (mismo frame y hop).
+
     Los buffers de estado, de E/S y todos los intermedios del análisis/síntesis están
     preasignados y se escriben con `out=`. Lo único que todavía reserva memoria por hop:
     - `np.fft.rfft` (espectro complejo de 513 bins) y `np.fft.irfft` (frame de 1024
-      muestras), que no admiten `out=`, más su espacio de trabajo interno;
+      muestras), que no admiten `out=`, más su espacio de trabajo interno (con formantes,
+      dos FFT más del mismo tamaño para el cepstro);
     - `np.add.at` puede usar un buffer interno chico para la suma con índices repetidos.
     """
 
     def __init__(
-        self, semitones: float, sample_rate: int, max_block: int, frame_size: int = 1024, oversampling: int = 4
+        self, semitones: float, sample_rate: int, max_block: int, frame_size: int = 1024, oversampling: int = 4,
+        formant_ratio: float | None = None,
     ) -> None:
         if not -MAX_SEMITONES <= semitones <= MAX_SEMITONES:
             raise ValueError(
@@ -61,6 +80,11 @@ class PitchShifter:
             )
         if max_block <= 0:
             raise ValueError("max_block debe ser positivo")
+        if formant_ratio is not None and not MIN_FORMANT_RATIO <= formant_ratio <= MAX_FORMANT_RATIO:
+            raise ValueError(
+                f"formant_ratio fuera de rango ({formant_ratio}); usa un valor entre "
+                f"{MIN_FORMANT_RATIO:g} y {MAX_FORMANT_RATIO:g}"
+            )
         self.semitones = float(semitones)
         self._ratio = 2.0 ** (self.semitones / 12.0)
         self._n = frame_size
@@ -102,6 +126,24 @@ class PitchShifter:
         # Vistas (sin copia) de la parte real e imaginaria del espectro de síntesis.
         self._syn_re = self._syn_spectrum.real
         self._syn_im = self._syn_spectrum.imag
+
+        # Formantes: envolvente cepstral y su versión estirada (todo preasignado).
+        self.formant_ratio = None if formant_ratio is None else float(formant_ratio)
+        if self.formant_ratio is not None:
+            self._lifter = max(4, min(int(round(LIFTER_SECONDS * sample_rate)), frame_size // 4))
+            self._log_mag = np.zeros(bins, dtype=np.float64)
+            self._env = np.zeros(bins, dtype=np.float64)
+            self._env_warp = np.zeros(bins, dtype=np.float64)
+            self._env_tmp = np.zeros(bins, dtype=np.float64)
+            self._fine = np.zeros(bins, dtype=np.float64)
+            # Envolvente destino en el bin k = envolvente original en k / formant_ratio
+            # (interpolación lineal con índices y pesos fijos).
+            src = np.minimum(k / self.formant_ratio, bins - 1.0)
+            idx0 = np.floor(src).astype(np.int64)
+            self._warp_idx0 = idx0
+            self._warp_idx1 = np.minimum(idx0 + 1, bins - 1)
+            self._warp_w1 = src - idx0
+            self._warp_w0 = 1.0 - self._warp_w1
 
         # FIFOs de entrada/salida para tolerar bloques que no sean múltiplo del hop.
         self._in_fifo = np.zeros(self._hop + max_block, dtype=np.float64)
@@ -175,14 +217,23 @@ class PitchShifter:
         np.multiply(delta, self._phase_to_bin, out=true_bin)
         true_bin += self._k
 
+        # --- Formantes: separar envolvente y estructura fina ---
+        if self.formant_ratio is not None:
+            source = self._split_envelope(magnitude)
+        else:
+            source = magnitude
+
         # --- Desplazamiento de tono ---
         m = self._m
         self._syn_mag.fill(0.0)
         self._syn_freq.fill(0.0)
-        np.add.at(self._syn_mag, self._target, magnitude[:m])
+        np.add.at(self._syn_mag, self._target, source[:m])
         shifted = true_bin[:m]
         shifted *= self._ratio  # true_bin ya no se usa después: se escala en sitio
         self._syn_freq[self._target] = shifted
+        if self.formant_ratio is not None:
+            # Reaplicar la envolvente (estirada) sobre los armónicos ya desplazados.
+            self._syn_mag *= self._env_warp
 
         # --- Síntesis ---
         delta = self._tmp
@@ -206,6 +257,27 @@ class PitchShifter:
         self._out_len = end
         self._accum[:-hop] = self._accum[hop:]
         self._accum[-hop:] = 0.0
+
+    def _split_envelope(self, magnitude: np.ndarray) -> np.ndarray:
+        """Calcula la envolvente cepstral (y la estirada) y devuelve la estructura fina |X| / env."""
+        n, lifter = self._n, self._lifter
+        log_mag = self._log_mag
+        np.maximum(magnitude, 1e-9, out=log_mag)
+        np.log(log_mag, out=log_mag)
+        cepstrum = np.fft.irfft(log_mag, n)  # reserva inevitable (irfft no admite out=)
+        cepstrum[lifter:n - lifter + 1] = 0.0  # lifter: sólo baja quefrencia
+        smooth = np.fft.rfft(cepstrum)  # reserva inevitable (rfft no admite out=)
+        env = self._env
+        np.exp(smooth.real, out=env)
+        # Envolvente estirada: env[k / formant_ratio] interpolada linealmente.
+        warp, tmp = self._env_warp, self._env_tmp
+        np.take(env, self._warp_idx0, out=warp)
+        warp *= self._warp_w0
+        np.take(env, self._warp_idx1, out=tmp)
+        tmp *= self._warp_w1
+        warp += tmp
+        np.divide(magnitude, env, out=self._fine)
+        return self._fine
 
 
 class EffectChain:
@@ -454,10 +526,32 @@ def _build_ardilla(p: Mapping[str, float], sr: int, max_block: int) -> list[Stag
             _board([pedalboard.HighpassFilter(cutoff_frequency_hz=200.0)], sr, max_block)]
 
 
+def _build_femenina(p: Mapping[str, float], sr: int, max_block: int) -> list[Stage]:
+    import pedalboard
+
+    # Tono y formantes independientes: formantes=0 preserva la envolvente; >0 la sube ese porcentaje.
+    # El vocoder va primero: filtrar antes cambia la envolvente que estima (medido: un pasa-altos
+    # previo corría F1 de ~700 a ~610 Hz en la vocal de prueba).
+    shifter = PitchShifter(p["tono"], sr, max_block, formant_ratio=1.0 + p["formantes"] / 100.0)
+    plugins: list[Any] = [
+        # Pasa-altos ~130 Hz (2 de 1er orden = 12 dB/octava): quita retumbe y zumbido.
+        pedalboard.HighpassFilter(cutoff_frequency_hz=130.0),
+        pedalboard.HighpassFilter(cutoff_frequency_hz=130.0),
+        # Recorte suave en 200-400 Hz: menos "pecho" en la voz.
+        pedalboard.PeakFilter(cutoff_frequency_hz=300.0, gain_db=-4.0, q=0.9),
+    ]
+    # Realce de presencia 3-6 kHz: 0 a +6 dB según brillo (0 = plano, sin filtro).
+    presence_db = 6.0 * p["brillo"] / 100.0
+    if presence_db > 0.0:
+        plugins.append(pedalboard.PeakFilter(cutoff_frequency_hz=4200.0, gain_db=presence_db, q=0.8))
+    # El recorte final a [-1, 1] lo hace EffectChain (build_preset).
+    return [shifter, _board(plugins, sr, max_block)]
+
+
 _SEMITONOS = "Semitonos"
 _INTENSIDAD = ParamSpec("intensidad", "Intensidad", 0.0, 1.0, 0.5, 0.1)
 
-# Registro ordenado: el orden define las teclas 1-7 de la consola (y los botones de la GUI).
+# Registro ordenado: el orden define las teclas 1-8 de la consola (y los botones de la GUI).
 PRESETS: dict[str, PresetSpec] = {
     spec.slug: spec
     for spec in (
@@ -471,6 +565,9 @@ PRESETS: dict[str, PresetSpec] = {
         PresetSpec("demonio", "Demonio", (ParamSpec("semitonos", _SEMITONOS, -12, -4, -7, 1, "st"),
                                           _INTENSIDAD), _build_demonio),
         PresetSpec("ardilla", "Ardilla", (ParamSpec("semitonos", _SEMITONOS, 6, 12, 9, 1, "st"),), _build_ardilla),
+        PresetSpec("femenina", "Voz femenina", (ParamSpec("tono", "Tono", 3, 8, 5, 1, "st"),
+                                                ParamSpec("formantes", "Formantes", 0, 25, 15, 1, "%"),
+                                                ParamSpec("brillo", "Brillo", 0, 100, 50, 5)), _build_femenina),
     )
 }
 

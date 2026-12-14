@@ -20,7 +20,11 @@ EXPECTED_PRESETS = [
     ("eco", "Eco/Cueva"),
     ("demonio", "Demonio"),
     ("ardilla", "Ardilla"),
+    ("femenina", "Voz femenina"),
 ]
+
+# S17: "Voz femenina" tiene tres parámetros; los presets de la Fase 2 tienen 1-2 (S13).
+THREE_PARAM_PRESETS = {"femenina"}
 
 
 def _sine(freq: float, seconds: float = 1.0, amp: float = 0.5) -> np.ndarray:
@@ -57,10 +61,10 @@ def _level_at(signal: np.ndarray, freq: float) -> float:
 # --- registro ------------------------------------------------------------------------
 
 
-def test_registry_has_the_seven_presets_in_order() -> None:
+def test_registry_has_the_eight_presets_in_order() -> None:
     assert [(slug, spec.label) for slug, spec in PRESETS.items()] == EXPECTED_PRESETS
     for spec in PRESETS.values():
-        assert 1 <= len(spec.params) <= 2
+        assert 1 <= len(spec.params) <= (3 if spec.slug in THREE_PARAM_PRESETS else 2)
         for p in spec.params:
             assert p.minimum <= p.default <= p.maximum
             assert p.step > 0
@@ -94,13 +98,27 @@ def test_param_boundaries_accepted_and_out_of_range_rejected(
 
 
 def test_unknown_slug_is_rejected_listing_options() -> None:
-    with pytest.raises(ValueError, match=r"Preset desconocido 'gato'.*grave.*ardilla"):
+    with pytest.raises(ValueError, match=r"Preset desconocido 'gato'.*grave.*ardilla, femenina"):
         build_preset("gato", None, SR, BLOCK)
 
 
 def test_unknown_param_is_rejected_listing_valid_ones() -> None:
     with pytest.raises(ValueError, match=r"desconocido 'volumen'.*frecuencia, intensidad"):
         build_preset("robot", {"volumen": 1.0}, SR, BLOCK)
+
+
+def test_femenina_params_ranges_and_defaults() -> None:
+    spec = PRESETS["femenina"]
+    assert [(p.name, p.minimum, p.maximum, p.default) for p in spec.params] == [
+        ("tono", 3, 8, 5), ("formantes", 0, 25, 15), ("brillo", 0, 100, 50)]
+    assert [p.unit for p in spec.params] == ["st", "%", ""]
+
+
+def test_femenina_out_of_range_message_names_param_and_range() -> None:
+    with pytest.raises(ValueError, match=r"El parámetro 'formantes' del preset 'Voz femenina' debe estar entre 0 y 25"):
+        build_preset("femenina", {"formantes": 30}, SR, BLOCK)
+    with pytest.raises(ValueError, match=r"desconocido 'semitonos'.*tono, formantes, brillo"):
+        build_preset("femenina", {"semitonos": 5}, SR, BLOCK)
 
 
 def test_messages_are_cp1252_encodable() -> None:

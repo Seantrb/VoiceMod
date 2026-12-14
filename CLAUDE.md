@@ -51,6 +51,10 @@ App que captura el micrófono, aplica efectos de voz en tiempo real y envía el 
   hilo principal mientras el de audio pueda usarla; las cadenas se construyen fuera del callback.
 - El phase vocoder da niveles distintos para senos puros según frecuencia/desplazamiento (220 Hz +5 st
   ≈ -8 dB); con voz real debería promediarse. Revisar si el usuario reporta saltos de volumen.
+- Formantes (preset "Voz femenina"): pedalboard.PitchShift no controla formantes; pylibrb (Rubber Band R3)
+  agrega 45-95 ms y pyworld no es streaming (>=40-50 ms, 2,8 ms CPU/bloque). Se usa el phase vocoder propio
+  con envolvente cepstral (lifter 3 ms) y `formant_ratio`: 16 ms, sin dependencias nuevas. El lifter de 3 ms
+  vale para voces con fundamental < ~330 Hz; el pasa-altos va después del vocoder (antes, movía F1).
 - La consola de Windows puede ser cp1252: no usar caracteres fuera de cp1252 en mensajes (stdout
   se reconfigura con `errors="replace"`).
 

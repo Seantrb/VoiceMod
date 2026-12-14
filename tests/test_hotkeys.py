@@ -51,7 +51,18 @@ def test_float_steps_do_not_drift() -> None:
 def test_plus_without_preset_and_unknown_keys_do_nothing() -> None:
     assert handle_key("+", HotkeyState(None, {}, False)) is None
     assert handle_key("x", HotkeyState("grave", _defaults("grave"), False)) is None
-    assert handle_key("8", HotkeyState(None, {}, False)) is None
+    assert handle_key("9", HotkeyState(None, {}, False)) is None
+
+
+def test_key_8_selects_voz_femenina_and_plus_steps_tono() -> None:
+    assert handle_key("8", HotkeyState(None, {}, False)) == PresetAction(
+        "femenina", {"tono": 5.0, "formantes": 15.0, "brillo": 50.0})
+    state = HotkeyState("femenina", {"tono": 5.0, "formantes": 15.0, "brillo": 50.0}, False)
+    assert handle_key("+", state) == PresetAction("femenina", {"tono": 6.0, "formantes": 15.0, "brillo": 50.0})
+
+
+def test_hotkeys_help_mentions_eight_presets() -> None:
+    assert "1-8 presets" in hotkeys.HOTKEYS_HELP
 
 
 @pytest.mark.parametrize("key", ["\u00b2", "\u00b9", "\u0663"])

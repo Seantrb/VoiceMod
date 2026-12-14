@@ -35,15 +35,18 @@
             <select id="inDev" data-kind="input"></select></div>
           <div class="field"><label for="outDev">Salida a Discord</label>
             <select id="outDev" data-kind="output" aria-describedby="outHelp"></select>
-            <p id="outHelp" class="help">En Discord elige «CABLE Output» como micrófono.</p></div>
+            <p id="outHelp" class="help">En Discord: micrófono «CABLE Output».</p></div>
           <div class="field"><label for="monDev">Monitor (te escuchas)</label>
             <select id="monDev" data-kind="monitor"></select></div>
-          <div class="row">
-            <button id="monitor" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span>Escucharme</button>
-            <span class="blk" title="Tamaño de bloque de audio (se cambia en config.json o con --blocksize en la consola)">Bloque <strong id="block">—</strong></span>
-          </div>
-          <div id="translucentRow" class="row" hidden>
-            <button id="translucent" type="button" class="switch compact" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span>Fondo translúcido (Windows 11)</button>
+          <div class="options" role="group" aria-labelledby="optTitle">
+            <h2 id="optTitle" class="sr-only">Opciones</h2>
+            <div class="row">
+              <button id="monitor" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span>Escucharme</button>
+              <span class="blk" title="Tamaño de bloque de audio (se cambia en config.json o con --blocksize en la consola)">Bloque <strong id="block">—</strong></span>
+            </div>
+            <div id="translucentRow" class="row" hidden>
+              <button id="translucent" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span>Fondo translúcido (Windows 11)</button>
+            </div>
           </div>
         </section>
         <button id="bypass" type="button" class="bypass glass" aria-pressed="false">
@@ -51,7 +54,7 @@
           <span class="bp-sub">Efecto activo: —</span>
           <kbd id="bpKey" hidden></kbd>
         </button>
-        <p class="foot glass"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="9" width="12" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 1v6M4.5 4.5 7 7l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>Cerrar la ventana la envía a la bandeja del sistema; el audio sigue activo. «Salir» en la bandeja la cierra.</p>
+        <p class="foot" title="Cerrar la ventana la envía a la bandeja del sistema; el audio sigue activo. Usa «Salir» en el icono de la bandeja para cerrar VoiceMod."><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="9" width="12" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 1v6M4.5 4.5 7 7l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg><span>Al cerrar sigue en la bandeja · «Salir» la cierra</span></p>
       </div>
 
       <main class="col right" aria-labelledby="appTitle">
@@ -84,6 +87,7 @@
 </div>
 <div id="toast" class="toast" role="status" hidden></div>
 <div id="live" class="sr-only" aria-live="polite"></div>
+<script src="devices.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -371,18 +371,26 @@ def test_set_device_rejects_unknown(cfg_file: Path, scheduler: FakeScheduler, ki
     result["error"].encode("cp1252")
 
 
+_SPEAKERS = {"name": "Altavoces (Realtek(R) Audio)", "hostapi": 1, "max_input_channels": 0,
+             "max_output_channels": 2, "default_samplerate": 48000.0}
+
+
+def _devices_with_speakers() -> list[DeviceInfo]:
+    return parse_devices([*RAW_DEVICES, _SPEAKERS], RAW_HOSTAPIS)
+
+
 def test_monitor_toggle_while_running_uses_engine_set_monitor(cfg_file: Path, scheduler: FakeScheduler) -> None:
-    ctl = make(cfg_file, scheduler)
+    ctl = make(cfg_file, scheduler, devices=_devices_with_speakers)
     ctl.start()
     engine = _engine()
     assert ctl.set_monitor_enabled(True) == {"ok": True, "error": None}
     assert [m.name if m else None for m in engine.monitor_calls] == [PHONES]
-    assert ctl.set_device("monitor", CABLE)["ok"] is True
+    assert ctl.set_device("monitor", _SPEAKERS["name"])["ok"] is True
     assert ctl.set_monitor_enabled(False)["ok"] is True
-    assert [m.name if m else None for m in engine.monitor_calls] == [PHONES, CABLE, None]
+    assert [m.name if m else None for m in engine.monitor_calls] == [PHONES, _SPEAKERS["name"], None]
     assert len(FakeEngine.instances) == 1  # nunca se reinició el camino principal
     cfg = load_config(cfg_file)
-    assert cfg.monitor_device == CABLE and cfg.monitor_enabled is False
+    assert cfg.monitor_device == _SPEAKERS["name"] and cfg.monitor_enabled is False
 
 
 def test_monitor_enabled_is_restored_on_start(cfg_file: Path, scheduler: FakeScheduler) -> None:
@@ -580,3 +588,38 @@ def test_retry_with_only_monitor_error_reapplies_monitor_without_restart(
     assert [m.name if m else None for m in engine.monitor_calls] == [PHONES, PHONES]
     state = ctl.get_state()
     assert state["running"] is True and state["error"] is None
+
+
+# --- lista de monitoreo (sin cables virtuales) ----------------------------------------------
+
+_CABLE16 = {"name": "CABLE In 16ch (VB-Audio Virtual Cable)", "hostapi": 1, "max_input_channels": 0,
+            "max_output_channels": 16, "default_samplerate": 48000.0}
+
+
+def _devices_with_cable16() -> list[DeviceInfo]:
+    return parse_devices([*RAW_DEVICES, _CABLE16], RAW_HOSTAPIS)
+
+
+def test_monitor_list_excludes_virtual_cables_and_the_discord_output(cfg_file: Path,
+                                                                     scheduler: FakeScheduler) -> None:
+    ctl = make(cfg_file, scheduler, devices=_devices_with_cable16)
+    devices = ctl.get_state()["devices"]
+    assert devices["monitors"] == [PHONES]
+    assert _CABLE16["name"] in devices["outputs"]
+
+
+def test_virtual_cable_cannot_be_chosen_as_monitor(cfg_file: Path, scheduler: FakeScheduler) -> None:
+    ctl = make(cfg_file, scheduler, devices=_devices_with_cable16)
+    result = ctl.set_device("monitor", _CABLE16["name"])
+    assert result["ok"] is False and "monitoreo" in result["error"]
+    assert ctl.get_state()["devices"]["monitor"] == PHONES
+
+
+def test_saved_virtual_cable_monitor_is_cleared(cfg_file: Path, scheduler: FakeScheduler) -> None:
+    save_config(AppConfig(monitor_device=_CABLE16["name"], monitor_enabled=True), cfg_file)
+    ctl = make(cfg_file, scheduler, devices=_devices_with_cable16)
+    assert ctl.get_state()["devices"]["monitor"] in (None, PHONES)
+    assert ctl.get_state()["devices"]["monitor"] != _CABLE16["name"]
+    ctl.start()
+    monitor = _engine().monitor_device
+    assert monitor is None or "CABLE" not in monitor.name

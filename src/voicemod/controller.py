@@ -52,6 +52,15 @@ HEALTH_INTERVAL_S = 0.5
 VB_CABLE_URL = "https://vb-audio.com/Cable/"
 # Los audífonos para escucharse suelen ser los mismos ROG Delta del micrófono.
 MONITOR_HINT = DEFAULT_INPUT_HINT
+# Fragmentos de nombre de dispositivos virtuales que nunca sirven como monitor.
+_VIRTUAL_DEVICE_HINTS = ("cable", "vb-audio", "voicemeeter")
+
+
+def _is_virtual_device(name: str) -> bool:
+    lowered = name.casefold()
+    return any(hint in lowered for hint in _VIRTUAL_DEVICE_HINTS)
+
+
 DEVICE_KINDS = ("input", "output", "monitor")
 
 Result = dict[str, Any]
@@ -195,9 +204,10 @@ class Controller:
                 "devices": {
                     "inputs": [d.name for d in self._inputs],
                     "outputs": [d.name for d in self._outputs],
+                    "monitors": [d.name for d in self._monitor_candidates()],
                     "input": self._selected_name(self._inputs, self._input_name, DEFAULT_INPUT_HINT),
                     "output": self._selected_name(self._outputs, self._output_name, DEFAULT_OUTPUT_HINT),
-                    "monitor": self._selected_name(self._outputs, self._monitor_name, MONITOR_HINT),
+                    "monitor": self._selected_monitor_name(),
                     "monitor_enabled": self._monitor_enabled,
                 },
                 "presets": self._presets,
@@ -256,6 +266,9 @@ class Controller:
                 return _fail(f"Tipo de dispositivo desconocido '{kind}': usa input, output o monitor.")
             devices = self._inputs if kind == "input" else self._outputs
             device = next((d for d in devices if d.name == name), None)
+            if kind == "monitor" and device is not None and device not in self._monitor_candidates():
+                return _fail(f"'{name}' no sirve para monitoreo: elige tus audífonos o altavoces, "
+                             "no un cable virtual ni la salida a Discord.")
             if device is None:
                 return _fail(f"No se encontró el dispositivo '{name}'. Pulsa Reintentar para actualizar la lista.")
             if kind == "monitor":
@@ -280,7 +293,7 @@ class Controller:
         with self._lock:
             enabled = bool(enabled)
             if enabled:
-                monitor = self._find(self._outputs, self._monitor_name, MONITOR_HINT)
+                monitor = self._find_monitor()
                 if monitor is None:
                     return _fail("Elige primero la salida donde quieres escucharte (monitoreo).")
                 self._monitor_name = monitor.name
@@ -534,6 +547,20 @@ class Controller:
                 return found
         return find_device(devices, hint)
 
+    def _monitor_candidates(self) -> list[DeviceInfo]:
+        """Salidas válidas para escucharse: sin cables virtuales ni la salida que va a Discord."""
+        output = self._find(self._outputs, self._output_name, DEFAULT_OUTPUT_HINT)
+        return [d for d in self._outputs
+                if not _is_virtual_device(d.name) and (output is None or d.name != output.name)]
+
+    def _find_monitor(self) -> DeviceInfo | None:
+        """Monitor recordado o por defecto, sólo entre las salidas válidas para escucharse."""
+        return self._find(self._monitor_candidates(), self._monitor_name, MONITOR_HINT)
+
+    def _selected_monitor_name(self) -> str | None:
+        found = self._find_monitor()
+        return found.name if found is not None else None
+
     def _selected_name(self, devices: list[DeviceInfo], name: str | None, hint: str) -> str | None:
         found = self._find(devices, name, hint)
         return found.name if found is not None else name
@@ -581,7 +608,7 @@ class Controller:
                                    "y pulsa Reintentar.")
         monitor: Endpoint | None = None
         if self._monitor_enabled:
-            found = self._find(self._outputs, self._monitor_name, MONITOR_HINT)
+            found = self._find_monitor()
             if found is not None:
                 monitor = _endpoint(found)
                 self._monitor_name = found.name
@@ -621,7 +648,7 @@ class Controller:
     def _apply_monitor(self) -> Result:
         endpoint: Endpoint | None = None
         if self._monitor_enabled:
-            found = self._find(self._outputs, self._monitor_name, MONITOR_HINT)
+            found = self._find_monitor()
             endpoint = _endpoint(found) if found is not None else None
         try:
             self._engine.set_monitor(endpoint)

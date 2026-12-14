@@ -213,6 +213,8 @@ function fillSelect(select, names, selected, emptyText, placeholder = "Elige un 
     select.prepend(el("option", { value: "", text: names.length ? placeholder : emptyText, disabled: "" }));
   }
   select.value = selected || "";
+  // Los nombres largos se recortan con "…": el nombre completo queda en el tooltip.
+  select.title = selected || "";
 }
 
 function renderDevices() {
@@ -220,7 +222,9 @@ function renderDevices() {
   const code = S.error ? S.error.code : null;
   fillSelect($("#inDev"), d.inputs, d.input, "No hay micrófonos");
   fillSelect($("#outDev"), d.outputs, d.output, "No hay salidas");
-  fillSelect($("#monDev"), d.outputs, d.monitor, "No hay salidas", "Elige dónde escucharte…");
+  // Monitor: sin cables virtuales ni la salida de Discord (devices.js).
+  const monitors = monitorChoices(d);
+  fillSelect($("#monDev"), monitors.names, monitors.selected, "No hay audífonos disponibles", "Elige dónde escucharte…");
   $("#inDev").setAttribute("aria-invalid", String(code === "mic_missing" || (!!d.input && !d.inputs.includes(d.input))));
   $("#outDev").setAttribute("aria-invalid", String(code === "vbcable_missing" || (!!d.output && !d.outputs.includes(d.output))));
   $("#monDev").setAttribute("aria-invalid", String(code === "monitor_failed"));

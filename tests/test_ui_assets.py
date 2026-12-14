@@ -9,10 +9,15 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
+import shutil
+import subprocess
 import tomllib
 from html.parser import HTMLParser
 from pathlib import Path
+
+import pytest
 
 from voicemod.controller import Controller
 
@@ -124,3 +129,82 @@ def test_page_waits_for_pywebview_and_has_no_mockup_leftovers() -> None:
     css = "\n".join(p.read_text(encoding="utf-8") for p in _ui_files() if p.suffix in (".css", ".html"))
     assert "prefers-reduced-motion" in css
     assert ":focus-visible" in css
+
+
+# --- Ajustes de diseño (feedback de la ventana real) -------------------------------------------
+
+DEVICES_JS = UI_DIR / "devices.js"
+LONG_MIC = "Microphone Array (Intel® Smart Sound Technology for Digital Microphones)"
+CABLE = "CABLE Input (VB-Audio Virtual Cable)"
+CABLE16 = "CABLE In 16ch (VB-Audio Virtual Cable)"
+AIRPODS = "Headset (AirPods Pro de Jose - Find My)"
+
+
+def _css() -> str:
+    return "\n".join(p.read_text(encoding="utf-8") for p in _ui_files() if p.suffix == ".css")
+
+
+def _monitor_choices(devices: dict) -> dict:
+    """Ejecuta monitorChoices() de ui/devices.js con Node (se omite si Node no está instalado)."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js no está instalado")
+    script = (
+        "const m = require(process.argv[1]);"
+        "process.stdout.write(JSON.stringify(m.monitorChoices(JSON.parse(process.argv[2]))));"
+    )
+    done = subprocess.run([node, "-e", script, str(DEVICES_JS), json.dumps(devices)],
+                          capture_output=True, text=True, encoding="utf-8", timeout=30, check=False)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def test_devices_js_is_loaded_before_app_js() -> None:
+    page = INDEX.read_text(encoding="utf-8")
+    assert DEVICES_JS.is_file()
+    assert page.index('src="devices.js"') < page.index('src="app.js"')
+
+
+def test_monitor_list_excludes_virtual_cables_and_selected_output() -> None:
+    outputs = [CABLE, CABLE16, "Voicemeeter Input (VB-Audio Voicemeeter VAIO)", AIRPODS, "Altavoces (Realtek(R) Audio)",
+               "Mezcla vb-audio point"]
+    result = _monitor_choices({"outputs": outputs, "output": "Altavoces (Realtek(R) Audio)", "monitor": AIRPODS})
+    assert result == {"names": [AIRPODS], "selected": AIRPODS}
+
+
+def test_saved_virtual_monitor_is_cleared() -> None:
+    result = _monitor_choices({"outputs": [CABLE, CABLE16, AIRPODS], "output": CABLE, "monitor": CABLE16})
+    assert result == {"names": [AIRPODS], "selected": None}
+
+
+def test_monitor_list_prefers_controller_monitors_when_present() -> None:
+    result = _monitor_choices({"outputs": [CABLE, AIRPODS], "monitors": [AIRPODS], "output": CABLE, "monitor": AIRPODS})
+    assert result == {"names": [AIRPODS], "selected": AIRPODS}
+    # Aun con la lista del controlador, una selección guardada que no está en ella no se muestra.
+    result = _monitor_choices({"outputs": [CABLE, AIRPODS], "monitors": [AIRPODS], "output": CABLE, "monitor": CABLE})
+    assert result == {"names": [AIRPODS], "selected": None}
+
+
+def test_scrollbars_are_styled_not_native() -> None:
+    css = _css()
+    # scrollbar-width/-color hacen que Chromium ignore ::-webkit-scrollbar y dibuje barras nativas.
+    assert "scrollbar-width" not in css and "scrollbar-color" not in css
+    assert "::-webkit-scrollbar" in css and "::-webkit-scrollbar-thumb" in css
+    assert re.search(r"overflow-x\s*:\s*hidden", css)
+
+
+def test_selects_and_status_truncate_instead_of_overflowing() -> None:
+    css = _css()
+    select_rule = re.search(r"(?m)^select\{([^}]*)\}", css)
+    assert select_rule, "falta la regla select{...}"
+    for decl in ("min-width:0", "width:100%", "text-overflow:ellipsis"):
+        assert decl in select_rule.group(1), decl
+    assert re.search(r"\.status \.status-text\{[^}]*text-overflow:ellipsis", css)
+    js = _js_sources()
+    assert ".title =" in js   # nombre completo en el tooltip (selects y estado)
+
+
+def test_responsive_layout_for_small_windows() -> None:
+    css = _css()
+    assert re.search(r"@media[^{]*max-width:\s*759px", css)
+    assert re.search(r"@media[^{]*max-height:\s*599px", css)

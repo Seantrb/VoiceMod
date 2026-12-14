@@ -38,10 +38,13 @@ lives in `src/voicemod/ui/` and only uses local files):
 - **Top bar**: status chip (Activo / Bypass / Detenido / Error, plus the estimated latency), live
   **Entrada** / **Salida** level meters (dBFS), **Atajos** (hotkeys sheet) and **Iniciar / Detener**.
 - **Dispositivos** card: **Micrófono (entrada)**, **Salida a Discord** (pick "CABLE Input"; in Discord
-  choose "CABLE Output") and **Monitor (te escuchas)** lists, the **Escucharme** switch (monitoring
-  on/off), the current block size (**Bloque**, read-only here) and, only on Windows 11, the
-  **Fondo translúcido (Windows 11)** switch.
-- **BYPASS**: big amber button; when on, Discord hears your normal voice (shows its hotkey).
+  choose "CABLE Output") and **Monitor (te escuchas)** lists (long names are shortened with "…"; hover
+  for the full name). The monitor list never offers virtual cables (names with CABLE, VB-Audio or
+  Voicemeeter) nor the Discord output; if one was saved, the list asks you to pick again. Below, the
+  options: **Escucharme** (monitoring on/off), the block size (**Bloque**, read-only here) and, only
+  on Windows 11, **Fondo translúcido (Windows 11)**.
+- **BYPASS**: amber button; when on, Discord hears your normal voice (shows its hotkey). A one-line
+  hint below it reminds that closing the window keeps VoiceMod in the tray.
 - **Presets**: the 8 presets with their hotkeys; the selected one is highlighted (dashed while bypass
   is on). Switching is instant and click-free.
 - **Ajustes · <preset>**: one slider per parameter of the selected preset (ranges, steps and units
@@ -53,6 +56,9 @@ lives in `src/voicemod/ui/` and only uses local files):
   **Reintentar** (retry) button. A failed action shows its reason for a few seconds at the bottom.
 - Animations are disabled when Windows asks for reduced motion; everything is keyboard-reachable
   with a visible focus ring.
+- Layout: at the default size (900x640) everything fits without scrolling. Smaller windows stack the
+  columns and scroll the whole content; large or maximized windows keep the content centered (max
+  ~1240 px wide, slightly scaled up) instead of stretching the cards.
 
 - **Closing the window hides it to the tray** (notification area); the audio keeps running. The tray
   icon menu has **Mostrar** (show the window), **Bypass** (toggle normal voice) and **Salir** (stop

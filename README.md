@@ -31,10 +31,28 @@ pip install -e .
 python -m voicemod                         # opens the VoiceMod window
 ```
 Running without arguments opens the window (900x640) and starts the audio with the remembered
-devices (defaults: microphone containing "ROG Delta" -> "CABLE Input"). From the window you pick the
-microphone, the output and the monitoring output, the preset and its sliders, bypass, monitoring
-on/off, the global hotkeys and the translucent background. If VB-Cable or the microphone is missing
-(or gets disconnected) a banner explains it, with a **Reintentar** (retry) button.
+devices (defaults: microphone containing "ROG Delta" -> "CABLE Input"). The window is a single
+"liquid glass" screen (Spanish UI, built from `design/voicemod-gui/04-liquid-glass.html`; the page
+lives in `src/voicemod/ui/` and only uses local files):
+
+- **Top bar**: status chip (Activo / Bypass / Detenido / Error, plus the estimated latency), live
+  **Entrada** / **Salida** level meters (dBFS), **Atajos** (hotkeys sheet) and **Iniciar / Detener**.
+- **Dispositivos** card: **Micrófono (entrada)**, **Salida a Discord** (pick "CABLE Input"; in Discord
+  choose "CABLE Output") and **Monitor (te escuchas)** lists, the **Escucharme** switch (monitoring
+  on/off), the current block size (**Bloque**, read-only here) and, only on Windows 11, the
+  **Fondo translúcido (Windows 11)** switch.
+- **BYPASS**: big amber button; when on, Discord hears your normal voice (shows its hotkey).
+- **Presets**: the 8 presets with their hotkeys; the selected one is highlighted (dashed while bypass
+  is on). Switching is instant and click-free.
+- **Ajustes · <preset>**: one slider per parameter of the selected preset (ranges, steps and units
+  come from the app; 0-1 values are shown as %). **Restablecer valores** restores the defaults.
+- **Atajos globales** sheet: every action with its hotkey; **Cambiar** records a new combination
+  (press it; `Esc` cancels; invalid or duplicated combinations show the reason and keep recording),
+  **Quitar** clears it, **Listo** closes the sheet.
+- If VB-Cable or the microphone is missing (or gets disconnected) a red banner explains it, with a
+  **Reintentar** (retry) button. A failed action shows its reason for a few seconds at the bottom.
+- Animations are disabled when Windows asks for reduced motion; everything is keyboard-reachable
+  with a visible focus ring.
 
 - **Closing the window hides it to the tray** (notification area); the audio keeps running. The tray
   icon menu has **Mostrar** (show the window), **Bypass** (toggle normal voice) and **Salir** (stop

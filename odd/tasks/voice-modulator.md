@@ -37,7 +37,7 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - [x] T3c — S18: 'aire' breath param for femenina — worker — commit: own commit
 - [x] T3d — pending analysis items (L13): #1 failed switch restores selection, #15 BreathStage empty block, #2 stale error after stop, #4/#5 per-preset level calibration, #7 startup underruns — worker — commit: own commit
 - [x] T4a — S14, S19: Phase 3 backend (controller API L19, engine levels + live monitor output, hotkeys manager, tray, WebView2 check, Mica option, --cli entry, deps) — worker — commit: own commit
-- [ ] T4b — S14, S19: Phase 3 web UI (ui/ from artboard 04 wired to L19 API) + app smoke — worker — commit: own commit
+- [x] T4b — S14, S19: Phase 3 web UI (ui/ from artboard 04 wired to L19 API) + app smoke — worker — commit: own commit
 - [ ] T4 — S14: Phase 3 GUI — pending
 - [ ] T5 — S15: Phase 4 PyInstaller — pending
 - [ ] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending

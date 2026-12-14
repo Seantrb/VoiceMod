@@ -1,38 +1,89 @@
 <!doctype html>
-<!-- Marcador provisional (T4a): la interfaz real (artboard 04-liquid-glass) llega en T4b. -->
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>VoiceMod</title>
-<style>
-  :root { --base: #0a0c16; }
-  html, body { margin: 0; height: 100%; background: var(--base); color: #e8e9f3;
-               font: 14px "Segoe UI", system-ui, sans-serif; }
-  /* Con el fondo translúcido activo la página debe ser transparente para que se vea Mica. */
-  html.translucent, html.translucent body { background: transparent; }
-  main { padding: 24px; }
-  code { color: #a99bff; }
-</style>
+<!-- Interfaz de la ventana (Fase 3), dirección "liquid glass" (design/voicemod-gui/04-liquid-glass.html).
+     Todo es local: sin CDNs ni fuentes externas. Los datos vienen de window.pywebview.api (controller.py). -->
+<link rel="stylesheet" href="app.css">
 </head>
 <body>
-<main>
-  <h1>VoiceMod</h1>
-  <p>Interfaz en construcción. Estado: <code id="status">cargando...</code></p>
-  <p>Error: <code id="error">-</code></p>
-</main>
-<script>
-  // Sondeo mínimo del estado para comprobar el puente con Python (window.pywebview.api).
-  async function poll() {
-    try {
-      const s = await window.pywebview.api.get_state();
-      document.getElementById("status").textContent = s.status;
-      document.getElementById("error").textContent = s.error ? s.error.message : "-";
-      document.documentElement.classList.toggle("translucent", s.settings.translucent && s.translucent_supported);
-    } catch (e) {
-      document.getElementById("status").textContent = String(e);
-    }
-  }
-  window.addEventListener("pywebviewready", () => { poll(); setInterval(poll, 250); });
-</script>
+<div class="app">
+  <div class="scene" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="blob b4"></span></div>
+  <div class="layout">
+    <header class="toolbar glass">
+      <h1 id="appTitle" class="brand"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="7.5" y="2" width="7" height="12" rx="3.5" fill="none" stroke="#c9d4ff" stroke-width="1.7"/><path d="M4 10.5a7 7 0 0 0 14 0M11 17.5V20" fill="none" stroke="#c9d4ff" stroke-width="1.7" stroke-linecap="round"/></svg>VoiceMod</h1>
+      <span id="status" class="status" role="status"><span class="dot" aria-hidden="true"></span><span class="status-text">Conectando…</span></span>
+      <div class="meters" role="group" aria-label="Niveles">
+        <span id="lIn">Entrada</span>
+        <div id="meterIn" class="meter" role="meter" aria-labelledby="lIn" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Sin señal"><div class="fill"></div></div>
+        <span id="meterInDb" class="db" aria-hidden="true">—</span>
+        <span id="lOut">Salida</span>
+        <div id="meterOut" class="meter" role="meter" aria-labelledby="lOut" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Sin señal"><div class="fill"></div></div>
+        <span id="meterOutDb" class="db" aria-hidden="true">—</span>
+      </div>
+      <button id="openHk" type="button" class="btn sm" aria-haspopup="dialog">Atajos</button>
+      <button id="run" type="button" class="btn primary" disabled>Iniciar</button>
+    </header>
+
+    <div class="body">
+      <div class="col left">
+        <section class="card glass" aria-labelledby="devTitle">
+          <h2 id="devTitle">Dispositivos</h2>
+          <div class="field"><label for="inDev">Micrófono (entrada)</label>
+            <select id="inDev" data-kind="input"></select></div>
+          <div class="field"><label for="outDev">Salida a Discord</label>
+            <select id="outDev" data-kind="output" aria-describedby="outHelp"></select>
+            <p id="outHelp" class="help">En Discord elige «CABLE Output» como micrófono.</p></div>
+          <div class="field"><label for="monDev">Monitor (te escuchas)</label>
+            <select id="monDev" data-kind="monitor"></select></div>
+          <div class="row">
+            <button id="monitor" type="button" class="switch" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span>Escucharme</button>
+            <span class="blk" title="Tamaño de bloque de audio (se cambia en config.json o con --blocksize en la consola)">Bloque <strong id="block">—</strong></span>
+          </div>
+          <div id="translucentRow" class="row" hidden>
+            <button id="translucent" type="button" class="switch compact" role="switch" aria-checked="false"><span class="track" aria-hidden="true"></span>Fondo translúcido (Windows 11)</button>
+          </div>
+        </section>
+        <button id="bypass" type="button" class="bypass glass" aria-pressed="false">
+          <span class="bp-title">BYPASS</span><span class="bp-state">Desactivado</span>
+          <span class="bp-sub">Efecto activo: —</span>
+          <kbd id="bpKey" hidden></kbd>
+        </button>
+        <p class="foot glass"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><rect x="1" y="9" width="12" height="4" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7 1v6M4.5 4.5 7 7l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>Cerrar la ventana la envía a la bandeja del sistema; el audio sigue activo. «Salir» en la bandeja la cierra.</p>
+      </div>
+
+      <main class="col right" aria-labelledby="appTitle">
+        <div id="banner" class="banner" role="alert" hidden>
+          <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" class="banner-icon"><path d="M10 2 19 18H1z" fill="none" stroke="#ff9aa0" stroke-width="2" stroke-linejoin="round"/><path d="M10 8v4M10 14.5v.5" stroke="#ff9aa0" stroke-width="2" stroke-linecap="round"/></svg>
+          <div><strong id="bannerTitle">Problema de audio.</strong> <span id="bannerMsg"></span></div>
+          <button id="retry" type="button" class="btn sm">Reintentar</button>
+        </div>
+        <section class="card glass" aria-labelledby="presetsTitle">
+          <div class="card-head"><h2 id="presetsTitle">Presets</h2><span class="help">Cambio instantáneo y sin clics</span></div>
+          <div id="presets" class="grid4" role="group" aria-labelledby="presetsTitle"></div>
+        </section>
+        <section class="card glass" role="group" aria-labelledby="paramsTitle">
+          <div class="card-head"><h3 id="paramsTitle">Ajustes</h3><button id="resetParams" type="button" class="btn ghost sm">Restablecer valores</button></div>
+          <p id="bpNote" class="bypass-note" hidden>Bypass activo: Discord escucha tu voz normal. Los ajustes se aplican al desactivarlo.</p>
+          <div id="params"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="hkDialog" aria-labelledby="hkTitle">
+    <div class="sheet glass">
+      <div class="sheet-head"><h2 id="hkTitle">Atajos globales</h2><p>Funcionan con la ventana minimizada o en la bandeja.</p></div>
+      <ul id="hotkeys" class="hk" aria-label="Atajos globales"></ul>
+      <p id="hkMsg" aria-live="polite">Usa Ctrl o Alt en cada combinación para no chocar con el juego.</p>
+      <div class="row end"><button id="closeHk" type="button" class="btn primary">Listo</button></div>
+    </div>
+  </dialog>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+<div id="live" class="sr-only" aria-live="polite"></div>
+<script src="app.js"></script>
 </body>
 </html>

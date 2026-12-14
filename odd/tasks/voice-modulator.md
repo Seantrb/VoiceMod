@@ -1,0 +1,83 @@
+# Feature: voice-modulator (ProjectVoice)
+Real-time Windows voice modulator that sends processed audio to VB-Cable for Discord. Delivered in 5 phases; each phase stops for user confirmation.
+Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
+
+## Specs
+- S1: "guárdalo en un CLAUDE.md en la raíz del repo para que persista entre sesiones"
+- S2: "crea el CLAUDE.md con este contexto, la estructura base, requirements.txt, .gitignore y la Fase 1."
+- S3: "El .exe NUNCA se commitea: .gitignore debe excluir dist/, build/, *.exe, *.spec generados y venv."
+- S4: "Prototipo de consola: listar dispositivos, elegir entrada (preseleccionar el que contenga \"ROG Delta\") y salida (preseleccionar \"CABLE Input\"), aplicar cambio de tono configurable por argumento, reportar la latencia estimada. Ctrl+C para salir limpio."
+- S5: "Para el streaming en tiempo real evalúa pedalboard.io.AudioStream vs sounddevice + numpy. Considera que quiero una opción de \"monitoreo\" (escucharme a mí mismo en los audífonos además de mandar a VB-Cable), lo que probablemente requiere dos salidas simultáneas; elige el enfoque que lo permita con menor latencia y justifícalo."
+- S6: "Latencia objetivo: menos de 80 ms de punta a punta. El tamaño de buffer debe ser configurable."
+- S7: "Nada de trabajo pesado ni allocations innecesarias dentro del callback de audio."
+- S8: "Manejar con un mensaje claro si VB-Cable no está instalado o si se desconecta el micrófono."
+- S9: "Código con type hints, logging en lugar de prints, y comentarios en español."
+- S10: "Crea un entorno virtual (.venv) e instala dependencias ahí. Pídeme confirmación antes de instalar algo fuera del venv."
+- S11: "Al terminar cada fase, detente, dime exactamente cómo probarla en mi PC (comandos y qué debo escuchar) y espera mi confirmación antes de seguir."
+- S12: "Haz un commit por fase con mensajes en formato Conventional Commits."
+- S13 (Fase 2): "Presets (fase 2) Grave, Aguda, Robot, Radio/Teléfono, Eco/Cueva, Demonio, Ardilla. Cada uno con 1-2 parámetros ajustables (p. ej. semitonos, intensidad)." / "Cambiar de preset en caliente sin cortar el audio ni generar clics." / "Botón/estado de bypass (voz normal)."
+- S14 (Fase 3): "GUI: selección de dispositivos, botones de presets, sliders, bypass, monitoreo on/off, atajo de teclado."
+- S15 (Fase 4): "Empaquetado con PyInstaller y prueba del .exe."
+- S16 (Fase 5): "GitHub Actions + README (instalación de VB-Cable con enlace oficial, configuración en Discord incluyendo apagar Krisp y la cancelación de eco, aviso de SmartScreen) + primer Release v0.1.0."
+
+## Tasks
+- [x] T1 — S1, S2, S3, S10: CLAUDE.md, base structure, requirements.txt, .gitignore, .venv — inline — commit: phase 1 commit
+- [x] T2 — S4-S9, S11, S12: Phase 1 console prototype (devices, engine, pitch, latency, Ctrl+C, errors) + tests — inline — commit: phase 1 commit (awaiting user's on-PC confirmation)
+- [ ] T3 — S13: Phase 2 presets — blocked on user confirmation of phase 1
+- [ ] T4 — S14: Phase 3 GUI — pending
+- [ ] T5 — S15: Phase 4 PyInstaller — pending
+- [ ] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending
+
+## Log
+- L1 (user, original request, verbatim):
+  > Vamos a construir una app de escritorio para Windows que modula la voz en tiempo real y la envía a Discord. Te doy el contexto completo; guárdalo en un CLAUDE.md en la raíz del repo para que persista entre sesiones, y luego trabaja SOLO en la Fase 1.
+  >
+  > ## Objetivo
+  > App que captura el micrófono, aplica efectos de voz en tiempo real y envía el audio procesado a un micrófono virtual (VB-Cable). En Discord se selecciona "CABLE Output" como micrófono. Se distribuye como .exe descargable desde GitHub Releases.
+  >
+  > ## Mi entorno
+  > - Windows 11, Python 3.12, Git, cuenta de GitHub.
+  > - Micrófono: audífonos ASUS ROG Delta (USB). Aparecen como dispositivo de audio con "ROG Delta" en el nombre. Puede que tenga activa la cancelación de ruido de Armoury Crate.
+  > - VB-Cable instalado: la app debe escribir en "CABLE Input".
+  > - Uso los mismos ROG Delta como salida para escuchar.
+  >
+  > ## Stack
+  > - Audio: pedalboard (Spotify) para efectos. Para el streaming en tiempo real evalúa pedalboard.io.AudioStream vs sounddevice + numpy. Considera que quiero una opción de "monitoreo" (escucharme a mí mismo en los audífonos además de mandar a VB-Cable), lo que probablemente requiere dos salidas simultáneas; elige el enfoque que lo permita con menor latencia y justifícalo.
+  > - GUI (fase 3): customtkinter.
+  > - Atajo de teclado global (fase 3): pynput.
+  > - Empaquetado (fase 4): PyInstaller, modo onefile, sin consola.
+  > - CI (fase 5): GitHub Actions en windows-latest que compile el .exe al hacer push de un tag v* y lo adjunte a un GitHub Release.
+  >
+  > ## Arquitectura
+  > src/voicemod/ audio_engine.py (captura, procesamiento y salida; hilo de audio separado de la GUI), effects.py (presets como funciones/objetos que construyen una cadena de pedalboard), devices.py (listar dispositivos, buscar por nombre, recordar selección), config.py (guardar/cargar config en %APPDATA%\voicemod\config.json), gui.py, main.py; tests/; .github/workflows/release.yml; requirements.txt, .gitignore, README.md
+  >
+  > ## Requisitos clave
+  > - Latencia objetivo: menos de 80 ms de punta a punta. El tamaño de buffer debe ser configurable.
+  > - Nada de trabajo pesado ni allocations innecesarias dentro del callback de audio.
+  > - Cambiar de preset en caliente sin cortar el audio ni generar clics.
+  > - Botón/estado de bypass (voz normal).
+  > - Manejar con un mensaje claro si VB-Cable no está instalado o si se desconecta el micrófono.
+  > - El .exe NUNCA se commitea: .gitignore debe excluir dist/, build/, *.exe, *.spec generados y venv.
+  > - Código con type hints, logging en lugar de prints, y comentarios en español.
+  >
+  > ## Presets (fase 2)
+  > Grave, Aguda, Robot, Radio/Teléfono, Eco/Cueva, Demonio, Ardilla. Cada uno con 1-2 parámetros ajustables (p. ej. semitonos, intensidad).
+  >
+  > ## Roadmap
+  > 1. Prototipo de consola: listar dispositivos, elegir entrada (preseleccionar el que contenga "ROG Delta") y salida (preseleccionar "CABLE Input"), aplicar cambio de tono configurable por argumento, reportar la latencia estimada. Ctrl+C para salir limpio.
+  > 2. Presets de efectos.
+  > 3. GUI: selección de dispositivos, botones de presets, sliders, bypass, monitoreo on/off, atajo de teclado.
+  > 4. Empaquetado con PyInstaller y prueba del .exe.
+  > 5. GitHub Actions + README (instalación de VB-Cable con enlace oficial, configuración en Discord incluyendo apagar Krisp y la cancelación de eco, aviso de SmartScreen) + primer Release v0.1.0.
+  >
+  > ## Forma de trabajar
+  > - Crea un entorno virtual (.venv) e instala dependencias ahí. Pídeme confirmación antes de instalar algo fuera del venv.
+  > - Al terminar cada fase, detente, dime exactamente cómo probarla en mi PC (comandos y qué debo escuchar) y espera mi confirmación antes de seguir.
+  > - Haz un commit por fase con mensajes en formato Conventional Commits.
+  >
+  > Empieza ahora: crea el CLAUDE.md con este contexto, la estructura base, requirements.txt, .gitignore y la Fase 1.
+- L3 (evidence): pedalboard.PitchShift with reset=False emits nothing for ~51,712 samples (~1.08 s) -> replaced by own phase vocoder PitchShifter (16 ms). Delay-line shifter rejected (sidebands 420/487 Hz for 440 Hz target).
+- L4 (evidence): WASAPI callbacks arrive in bursts; naive 3-block ring had ~90 underruns/4 s. Jitter buffer (prime 2 blocks, high-water 6) -> 0 underruns/0 overruns in 10 s real run (Intel mic -> CABLE Input, +5 st). Estimated latency 76 ms. WASAPI shared floor 22 ms per side.
+- L5 (evidence): 31 pytest tests pass; real-device smoke run exits 0 on Ctrl+C; missing ROG Delta -> exit 2 with clear message.
+- L6 (evidence): independent verify (Risk item 4 concurrency): no blockers; D1 avoidable allocations in PitchShifter, D2 Ctrl+C during start leaked streams, D3 non-PortAudio errors leaked streams, A1/A2 health advisories. Fixed by worker; 39 tests pass; real runs: underruns 3/0/0 across three 8-10 s runs (intermittent, watch with -v). Native review: assess unassessable (root commit has no base).
+- L2 (decision): streaming uses sounddevice InputStream + per-output ring buffers + OutputStreams (supports monitor as 2nd output; absorbs USB/VB-Cable clock drift; ~1 block extra latency). pedalboard.io.AudioStream rejected: single output only.

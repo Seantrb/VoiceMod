@@ -42,7 +42,7 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - [x] T4c — S20: custom HTML title bar (frameless window) — worker — commit: own commit
 - [x] T4 — S14: Phase 3 GUI (user confirmed, L25) — pending
 - [x] T5 — S15: Phase 4 PyInstaller — pending
-- [ ] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending
+- [x] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending
 
 ## Log
 - L1 (user, original request, verbatim):
@@ -138,4 +138,5 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - L28 (user, verbatim): "Funciona bien, ahora, como se sube a githu para que se vea el reales y se descargue el exe. Tambien actualiza el md para que refleje o mencione lo que hace, los requerimientos, como instalarlo y demas." (exe accepted -> T6 Phase 5).
 - L29 (evidence, T6 code): .github/workflows/release.yml (tags v* + workflow_dispatch; windows-latest; tests -> version check -> build -> artifact -> softprops/action-gh-release@v2), tests/test_release_workflow.py, README rewritten for users. 392 tests. Release not yet published.
 - L30 (delivery): user approved "Sí, publicala completa". Native review of aa0d241 (high: workflow shell) declined by user. Pushed feat/voice-modulator; origin/main had PR #1 merge (fcbff56) -> merged into branch (0f30b6f, no content change) and fast-forwarded main to 0f30b6f; annotated tag v0.1.0 -> aa0d241 pushed (triggers Release workflow). Workflow result not observable from this session (gh only has the work account; repo private). Repo is PRIVATE: release assets downloadable only by collaborators until made public.
+- L31 (evidence, T6 closed): repo made public by the user; GitHub API (unauthenticated): visibility public, release "VoiceMod v0.1.0" (v0.1.0, not draft) with VoiceMod.exe 36,745,297 bytes; Actions run "Release" for v0.1.0 completed/success. Downloaded CI-built exe ran 14 s with temp APPDATA, no traceback (expected mic-missing banner on this PC). Project v0.1.0 delivered.
 - L2 (decision): streaming uses sounddevice InputStream + per-output ring buffers + OutputStreams (supports monitor as 2nd output; absorbs USB/VB-Cable clock drift; ~1 block extra latency). pedalboard.io.AudioStream rejected: single output only.

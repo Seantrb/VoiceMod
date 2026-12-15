@@ -1,0 +1,90 @@
+# Compila VoiceMod.exe en Windows y lo publica en un GitHub Release (Fase 5).
+# - Push de un tag v* (p. ej. v0.1.0): tests -> verificación de versión -> .exe -> Release con el .exe.
+# - workflow_dispatch (manual): prueba en seco; compila y sube el .exe como artefacto, sin Release.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Tests
+        run: python -m pytest -q
+
+      # Evita releases mal etiquetados: el tag (sin la "v") debe coincidir con la versión del
+      # paquete en pyproject.toml y en src/voicemod/__init__.py (__version__).
+      - name: Verificar versión del tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: python
+        run: |
+          import os, re, sys, tomllib
+          tag = os.environ["GITHUB_REF_NAME"]
+          with open("pyproject.toml", "rb") as f:
+              pyproject = tomllib.load(f)["project"]["version"]
+          with open("src/voicemod/__init__.py", encoding="utf-8") as f:
+              match = re.search(r'__version__\s*=\s*"([^"]+)"', f.read())
+          package = match.group(1) if match else None
+          print(f"tag={tag} pyproject={pyproject} __version__={package}")
+          if tag != f"v{pyproject}" or pyproject != package:
+              print(f"::error::El tag {tag} no coincide con la version del paquete "
+                    f"(pyproject.toml {pyproject}, __version__ {package}).")
+              sys.exit(1)
+
+      - name: Compilar VoiceMod.exe
+        run: python tools/build_exe.py
+
+      - name: Verificar el .exe
+        run: |
+          if (-not (Test-Path dist\VoiceMod.exe)) { Write-Error "No se generó dist\VoiceMod.exe"; exit 1 }
+          Get-Item dist\VoiceMod.exe | Select-Object Name, Length
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          # Nombre fijo: github.ref_name de una rama (feat/x) tiene "/", que no se admite aquí.
+          name: VoiceMod-exe
+          path: dist/VoiceMod.exe
+          if-no-files-found: error
+
+      - name: Publicar Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: VoiceMod ${{ github.ref_name }}
+          files: dist/VoiceMod.exe
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          body: |
+            Descarga **VoiceMod.exe** (abajo, en *Assets*) y ábrelo; no necesita instalación.
+
+            Antes de usarlo, lee el [README](https://github.com/Seantrb/VoiceMod#readme):
+            - **Requisitos**: instalar VB-Cable (enlace oficial) y, en Windows 10, WebView2 si falta.
+            - **Configurar Discord**: micrófono "CABLE Output (VB-Audio Virtual Cable)" y apagar Krisp,
+              la cancelación de eco y el control automático de ganancia.
+            - **Aviso de SmartScreen**: el .exe no está firmado; usa "Más información" ->
+              "Ejecutar de todas formas".

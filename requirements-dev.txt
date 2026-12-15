@@ -1,2 +1,11 @@
 -r requirements.txt
 pytest==9.2.0
+# Fase 4: compilar VoiceMod.exe (python tools/build_exe.py) y sus dependencias, fijadas a la
+# versión exacta instalada para builds reproducibles.
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+altgraph==0.17.5
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+packaging==26.4
+setuptools==84.2.1

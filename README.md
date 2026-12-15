@@ -181,6 +181,33 @@ somewhat louder or quieter; there is no automatic gain control.
 
 In Discord: *User Settings → Voice & Video → Input Device → CABLE Output (VB-Audio Virtual Cable)*.
 
+## Compilar el .exe
+Build `dist\VoiceMod.exe` (single file, no console window, own icon) with PyInstaller:
+```powershell
+.venv\Scripts\activate
+pip install -r requirements-dev.txt
+python tools/build_exe.py                  # prints the .exe path and size when done
+```
+- The PyInstaller options come from `tools/build_exe.py` (no `.spec` is committed; the generated one
+  stays in `build/`). `dist/`, `build/`, `*.exe` and `*.spec` are git-ignored: **never commit the .exe**.
+- The icon `assets/voicemod.ico` (16-256 px) is generated from the tray icon drawing with
+  `python tools/make_icon.py`; regenerate it only if that drawing changes.
+- The build puts `C:\Windows\System32` first on `PATH`, so PyInstaller copies the system C++ runtime
+  (`MSVCP140.dll`) instead of an older copy from another folder on `PATH` (an old one made the .exe
+  crash inside pedalboard).
+- The .exe opens the window directly (it has no console, so `--cli` is only available with
+  `python -m voicemod --cli`).
+
+### Logs
+The window (and the .exe) log to `%APPDATA%\voicemod\logs\voicemod.log` (rotating: 1 MB x 3 backups),
+including unhandled errors with their traceback. A native crash (e.g. inside an audio DLL) leaves the
+Python stack in `%APPDATA%\voicemod\logs\voicemod-crash.log` (normally empty). Attach both files when
+reporting a problem. The configuration stays in `%APPDATA%\voicemod\config.json`.
+
+### Windows SmartScreen
+The .exe is not code-signed, so the first time Windows may show "Windows protegió su PC". Click
+**Más información → Ejecutar de todas formas** ("More info → Run anyway").
+
 ## Tests
 ```powershell
 python -m pytest -q

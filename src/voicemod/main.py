@@ -437,11 +437,16 @@ def run(args: argparse.Namespace) -> int:
 
 
 def launch_gui() -> int:
-    """Abre la ventana (import diferido: la consola no carga pywebview)."""
-    setup_logging(False)
-    from voicemod.app import run_gui
+    """Abre la ventana (import diferido: la consola no carga pywebview).
 
-    return run_gui()
+    Log a %APPDATA%\\voicemod\\logs\\voicemod.log (más la consola si existe); en el .exe sin
+    consola es el único registro, incluidas las excepciones no controladas.
+    """
+    from voicemod import app, logging_setup
+
+    log_path = logging_setup.setup_gui_logging()
+    logger.info("VoiceMod %s (log: %s)", __version__, log_path or "sin archivo")
+    return app.run_gui()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

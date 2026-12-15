@@ -15,11 +15,10 @@ from __future__ import annotations
 import logging
 import threading
 from collections.abc import Callable
-from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-from voicemod import platform_win
+from voicemod import platform_win, resources
 from voicemod.controller import Controller
 from voicemod.hotkey_manager import BYPASS_ACTION, PynputHotkeyListener
 from voicemod.tray import TrayIcon
@@ -28,7 +27,6 @@ logger = logging.getLogger(__name__)
 
 EXIT_OK = 0
 EXIT_WEBVIEW2_MISSING = 3
-UI_INDEX = Path(__file__).resolve().parent / "ui" / "index.html"
 WINDOW_TITLE = "VoiceMod"
 WINDOW_SIZE = (900, 640)
 WINDOW_MIN_SIZE = (760, 560)
@@ -132,7 +130,8 @@ class App:
 
         self.window = webview.create_window(
             WINDOW_TITLE,
-            url=str(UI_INDEX),
+            # ui/ sale de resources: junto al paquete en desarrollo, de sys._MEIPASS en el .exe.
+            url=str(resources.ui_index()),
             js_api=controller,
             width=WINDOW_SIZE[0],
             height=WINDOW_SIZE[1],
@@ -160,8 +159,11 @@ class App:
         refresh = getattr(self.tray, "refresh", None)
         if refresh is not None and hasattr(controller, "set_bypass_observer"):
             controller.set_bypass_observer(lambda _enabled: refresh())
+        # Icono de la ventana y de la barra de tareas (WinForms lo pone en el Form). Sin archivo,
+        # pywebview usa el icono del ejecutable (el del .exe ya es el de la app).
+        icon = resources.app_icon_path()
         try:
-            webview.start(func=self._on_gui_started)
+            webview.start(func=self._on_gui_started, icon=str(icon) if icon is not None else None)
         finally:
             self._shutdown()
         return EXIT_OK

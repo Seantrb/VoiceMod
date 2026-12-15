@@ -401,6 +401,17 @@ def test_no_args_launches_gui_and_cli_flag_keeps_console(
     assert "Presets disponibles" in capsys.readouterr().out
 
 
+def test_launch_gui_sets_up_file_logging_before_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    import voicemod.app as app_module
+    import voicemod.logging_setup as logging_setup
+
+    calls: list[str] = []
+    monkeypatch.setattr(logging_setup, "setup_gui_logging", lambda: calls.append("logging"))
+    monkeypatch.setattr(app_module, "run_gui", lambda: calls.append("gui") or 0)
+    assert cli.launch_gui() == 0
+    assert calls == ["logging", "gui"]
+
+
 def test_cli_help_mentions_cli_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         cli.main(["--cli", "--help"])

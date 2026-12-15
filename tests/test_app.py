@@ -56,13 +56,15 @@ class FakeWebview:
     def __init__(self) -> None:
         self.windows: list[FakeWindow] = []
         self.during_gui: Callable[[], None] | None = None
+        self.start_kwargs: dict[str, Any] = {}
 
     def create_window(self, title: str, **kwargs: Any) -> FakeWindow:
         window = FakeWindow(title=title, **kwargs)
         self.windows.append(window)
         return window
 
-    def start(self, func: Callable[[], None] | None = None, **_kwargs: Any) -> None:
+    def start(self, func: Callable[[], None] | None = None, **kwargs: Any) -> None:
+        self.start_kwargs = kwargs
         self.windows[0].events.before_show.fire()  # pywebview lo dispara en el hilo de la interfaz
         if func is not None:
             func()
@@ -194,6 +196,30 @@ def test_window_is_frameless_without_drag_anywhere() -> None:
         assert window.kwargs["min_size"] == (760, 560)
 
     run_app(FakePlatform(), check)
+
+
+def test_window_loads_ui_and_app_icon_from_resources(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    from voicemod import resources
+
+    icon = tmp_path / "voicemod.ico"
+    monkeypatch.setattr(resources, "app_icon_path", lambda: icon)
+    web = FakeWebview()
+    app = App(controller_factory=FakeController, webview_module=web, platform=FakePlatform(),
+              tray_factory=FakeTray, listener_factory=FakeListener)
+    assert app.run() == 0
+    assert web.windows[0].kwargs["url"] == str(resources.ui_index())
+    assert web.start_kwargs["icon"] == str(icon)  # icono de la ventana y de la barra de tareas
+
+
+def test_window_without_icon_file_starts_without_icon(monkeypatch: pytest.MonkeyPatch) -> None:
+    from voicemod import resources
+
+    monkeypatch.setattr(resources, "app_icon_path", lambda: None)
+    web = FakeWebview()
+    app = App(controller_factory=FakeController, webview_module=web, platform=FakePlatform(),
+              tray_factory=FakeTray, listener_factory=FakeListener)
+    assert app.run() == 0
+    assert web.start_kwargs.get("icon") is None
 
 
 def test_before_show_restores_resize_border_and_native_drag_regions() -> None:

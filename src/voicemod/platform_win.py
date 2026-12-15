@@ -8,14 +8,22 @@
 - Fondo translúcido (Mica) sólo en Windows 11 (build >= 22000), con pywinstyles sobre el HWND de
   la ventana de pywebview. Para que Mica se vea, WebView2 debe tener fondo transparente y la página
   también (la UI cambia su fondo a transparente cuando `settings.translucent` está activo).
+- Ventana sin marco (barra de título propia en HTML): pywebview crea el Form de WinForms con
+  `FormBorderStyle.None`, que no se puede redimensionar ni acoplar (Aero Snap). `enable_frame_resize`
+  le devuelve el marco de tamaño de Windows (WS_THICKFRAME + botones de sistema) y subclasifica su
+  WndProc: WM_NCCALCSIZE quita el borde superior (no se ve barra nativa) y WM_NCHITTEST convierte en
+  "barra de título" las zonas `app-region: drag` que WebView2 deja pasar (arrastre nativo con Snap,
+  doble clic = maximizar). Si algo falla, la ventana queda sin marco y la barra HTML sigue funcionando.
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import sys
 import webbrowser
 from collections.abc import Callable
+from ctypes import wintypes
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -37,6 +45,36 @@ DWMSBT_NONE = 1
 DWMSBT_MAINWINDOW = 2
 
 _PROGRAM_NAME = "VoiceMod"
+
+# Estilos y mensajes de ventana (winuser.h)
+GWL_STYLE = -16
+GWLP_WNDPROC = -4
+WS_MAXIMIZEBOX = 0x00010000
+WS_MINIMIZEBOX = 0x00020000
+WS_THICKFRAME = 0x00040000
+WS_SYSMENU = 0x00080000
+FRAME_STYLES = WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+WM_NCCALCSIZE = 0x0083
+WM_NCHITTEST = 0x0084
+WM_NCDESTROY = 0x0082
+WM_GETMINMAXINFO = 0x0024
+WM_WINDOWPOSCHANGING = 0x0046
+WM_SIZE = 0x0005
+SIZE_RESTORED = 0
+GWL_EXSTYLE = -20
+MONITOR_DEFAULTTONEAREST = 2
+HTCLIENT = 1
+HTCAPTION = 2
+HTTOP = 12
+HTTOPLEFT = 13
+HTTOPRIGHT = 14
+# Franja superior (px físicos) que redimensiona por arriba cuando llega a la ventana.
+TOP_RESIZE_BORDER = 6
 
 
 def _winreg() -> Any:
@@ -199,6 +237,296 @@ def webview_surface_setter(window: Any, background: str) -> Callable[[bool], Non
         form.Invoke(Action(apply))
 
     return set_surface
+
+
+# --- Ventana sin marco: redimensionar y acoplar ------------------------------------------------
+
+LRESULT = ctypes.c_ssize_t
+WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM, wintypes.LPARAM)
+
+
+class _NCCALCSIZE_PARAMS(ctypes.Structure):  # noqa: N801 - nombre de la API de Windows
+    _fields_ = [("rgrc", wintypes.RECT * 3), ("lppos", ctypes.c_void_p)]
+
+
+class _MINMAXINFO(ctypes.Structure):  # noqa: N801
+    _fields_ = [("ptReserved", wintypes.POINT), ("ptMaxSize", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                ("ptMinTrackSize", wintypes.POINT), ("ptMaxTrackSize", wintypes.POINT)]
+
+
+class _WINDOWPOS(ctypes.Structure):  # noqa: N801
+    _fields_ = [("hwnd", wintypes.HWND), ("hwndInsertAfter", wintypes.HWND), ("x", ctypes.c_int),
+                ("y", ctypes.c_int), ("cx", ctypes.c_int), ("cy", ctypes.c_int), ("flags", ctypes.c_uint)]
+
+
+class _MONITORINFO(ctypes.Structure):  # noqa: N801
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+def _user32() -> Any:
+    """user32 propio (no el compartido de ctypes.windll): sus prototipos no afectan a pywebview."""
+    lib = ctypes.WinDLL("user32", use_last_error=True)
+    lib.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    lib.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    lib.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    lib.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    lib.CallWindowProcW.restype = LRESULT
+    lib.CallWindowProcW.argtypes = [ctypes.c_ssize_t, wintypes.HWND, ctypes.c_uint, wintypes.WPARAM,
+                                    wintypes.LPARAM]
+    lib.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_uint]
+    lib.IsZoomed.argtypes = [wintypes.HWND]
+    lib.IsIconic.argtypes = [wintypes.HWND]
+    lib.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    lib.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    lib.GetDpiForWindow.restype = ctypes.c_uint
+    lib.GetDpiForWindow.argtypes = [wintypes.HWND]
+    lib.MonitorFromWindow.restype = ctypes.c_void_p
+    lib.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    lib.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(_MONITORINFO)]
+    lib.AdjustWindowRectEx.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    return lib
+
+
+def top_hit_test(x: int, y: int, rect: tuple[int, int, int, int], maximized: bool,
+                 border: int = TOP_RESIZE_BORDER) -> int:
+    """Resultado de WM_NCHITTEST para un punto de la página que WebView2 dejó pasar (zona de arrastre).
+
+    `rect` es (left, top, right, bottom) de la ventana en coordenadas de pantalla. La franja superior
+    redimensiona (esquinas en diagonal) salvo maximizada; el resto es barra de título (arrastre nativo).
+    """
+    left, top, right, _bottom = rect
+    if not maximized and y < top + border:
+        if x < left + border * 2:
+            return HTTOPLEFT
+        if x >= right - border * 2:
+            return HTTOPRIGHT
+        return HTTOP
+    return HTCAPTION
+
+
+class FrameSubclass:
+    """WndProc propio sobre el Form sin marco (se encadena al de WinForms con CallWindowProcW)."""
+
+    def __init__(self, hwnd: int, user32: Any) -> None:
+        self.hwnd = hwnd
+        self._user32 = user32
+        self._proc = WNDPROC(self._wndproc)  # referencia viva mientras exista la ventana
+        self._old = 0
+        self._size_kind = SIZE_RESTORED
+        # Tras restaurar (desde maximizada o minimizada): (tamaño cliente, tamaño de ventana correcto).
+        self._restored: tuple[tuple[int, int], tuple[int, int]] | None = None
+
+    def install(self) -> None:
+        address = ctypes.cast(self._proc, ctypes.c_void_p).value or 0
+        ctypes.set_last_error(0)
+        old = self._user32.SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, address)
+        if not old:
+            raise OSError(f"SetWindowLongPtrW(GWLP_WNDPROC) falló ({ctypes.get_last_error()})")
+        self._old = old
+
+    def _default(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        return int(self._user32.CallWindowProcW(self._old, hwnd, msg, wparam, lparam))
+
+    def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        try:
+            if msg == WM_NCCALCSIZE and wparam:
+                return self._calc_size(hwnd, msg, wparam, lparam)
+            if msg == WM_NCHITTEST:
+                return self._hit_test(hwnd, msg, wparam, lparam)
+            if msg == WM_GETMINMAXINFO:
+                return self._min_max_info(hwnd, msg, wparam, lparam)
+            if msg == WM_SIZE:
+                self._on_size(hwnd, wparam, lparam)
+            elif msg == WM_WINDOWPOSCHANGING:
+                self._fix_restore_size(lparam)
+            if msg == WM_NCDESTROY:
+                _SUBCLASSES.pop(self.hwnd, None)
+                self._user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, self._old)
+        except Exception:  # noqa: BLE001 - nunca propagar una excepción dentro del WndProc
+            logger.debug("Error en el WndProc de la ventana sin marco", exc_info=True)
+        return self._default(hwnd, msg, wparam, lparam)
+
+    def _calc_size(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        # Windows reserva el marco de tamaño en los 4 lados; arriba se devuelve al área cliente para
+        # que no aparezca una franja nativa (los lados e inferior son invisibles en Windows 10/11).
+        # Maximizada, la ventana sobresale el grosor del marco: ahí se respeta el recorte de Windows.
+        params = ctypes.cast(lparam, ctypes.POINTER(_NCCALCSIZE_PARAMS)).contents
+        top = params.rgrc[0].top
+        result = self._default(hwnd, msg, wparam, lparam)
+        if not self._user32.IsZoomed(hwnd):
+            params.rgrc[0].top = top
+        return result
+
+    def _on_size(self, hwnd: int, kind: int, lparam: int) -> None:
+        if kind == SIZE_RESTORED and self._size_kind != SIZE_RESTORED:
+            rect = wintypes.RECT()
+            self._user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            client = (lparam & 0xFFFF, (lparam >> 16) & 0xFFFF)
+            self._restored = (client, (rect.right - rect.left, rect.bottom - rect.top))
+        self._size_kind = kind
+
+    def _fix_restore_size(self, lparam: int) -> None:
+        # WinForms cree que el Form no tiene marco (FormBorderStyle.None): justo después de restaurar
+        # pide un tamaño de ventana igual al tamaño cliente, y la ventana se achicaría el grosor del
+        # marco en cada maximizar/restaurar. Ese pedido se corrige al tamaño que Windows restauró.
+        restored, self._restored = self._restored, None
+        if restored is None:
+            return
+        pos = ctypes.cast(lparam, ctypes.POINTER(_WINDOWPOS)).contents
+        if pos.flags & SWP_NOSIZE:
+            self._restored = restored  # todavía no es el pedido de tamaño
+            return
+        client, window = restored
+        if (pos.cx, pos.cy) == client:
+            pos.cx, pos.cy = window
+
+    def _min_max_info(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        # Sin barra de título, Windows maximiza a pantalla completa (tapa la barra de tareas): se limita
+        # al área de trabajo del monitor más el grosor del marco que WM_NCCALCSIZE recorta al maximizar.
+        result = self._default(hwnd, msg, wparam, lparam)
+        user32 = self._user32
+        monitor = user32.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return result
+        frame = wintypes.RECT(0, 0, 0, 0)
+        style = int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE))
+        exstyle = int(user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE))
+        user32.AdjustWindowRectEx(ctypes.byref(frame), style & 0xFFFFFFFF, False, exstyle & 0xFFFFFFFF)
+        work, screen = info.rcWork, info.rcMonitor
+        mmi = ctypes.cast(lparam, ctypes.POINTER(_MINMAXINFO)).contents
+        mmi.ptMaxPosition.x = work.left - screen.left + frame.left
+        mmi.ptMaxPosition.y = work.top - screen.top + frame.top
+        mmi.ptMaxSize.x = (work.right - work.left) - frame.left + frame.right
+        mmi.ptMaxSize.y = (work.bottom - work.top) - frame.top + frame.bottom
+        return result
+
+    def _hit_test(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
+        result = self._default(hwnd, msg, wparam, lparam)
+        if result != HTCLIENT:
+            return result  # bordes de tamaño, etc.
+        # El área cliente está cubierta por WebView2: aquí sólo llegan las zonas `app-region: drag`.
+        x = ctypes.c_short(lparam & 0xFFFF).value
+        y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+        rect = wintypes.RECT()
+        self._user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        return top_hit_test(x, y, (rect.left, rect.top, rect.right, rect.bottom), bool(self._user32.IsZoomed(hwnd)))
+
+
+# Subclases activas por HWND (mantienen vivo el callback de ctypes).
+_SUBCLASSES: dict[int, FrameSubclass] = {}
+
+
+def _client_size(hwnd: int, user32: Any) -> tuple[int, int]:
+    rect = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(rect))
+    return rect.right - rect.left, rect.bottom - rect.top
+
+
+def _window_size(hwnd: int, user32: Any) -> tuple[int, int]:
+    rect = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return rect.right - rect.left, rect.bottom - rect.top
+
+
+def enable_frame_resize(hwnd: int, client_size: tuple[int, int] | None = None, user32: Any = None) -> bool:
+    """Devuelve a la ventana sin marco el borde de tamaño, Aero Snap y Win+flechas.
+
+    El borde de tamaño es invisible pero ocupa sitio dentro del rectángulo de la ventana: se agranda
+    la ventana para que el área visible (cliente) mida `client_size` (píxeles lógicos, se escalan con
+    el DPI del monitor) o, sin él, lo mismo que antes de añadir el borde. La posición no cambia.
+
+    Se llama en el hilo de la interfaz antes de mostrar la ventana. False (registrado) si falla:
+    la ventana queda sin marco y la barra de título HTML sigue funcionando.
+    """
+    if hwnd in _SUBCLASSES:
+        return True
+    try:
+        user32 = _user32() if user32 is None else user32
+        style = int(user32.GetWindowLongPtrW(hwnd, GWL_STYLE))
+        if client_size is None:
+            target = _client_size(hwnd, user32)
+        else:
+            scale = (int(user32.GetDpiForWindow(hwnd)) or 96) / 96
+            target = (round(client_size[0] * scale), round(client_size[1] * scale))
+        subclass = FrameSubclass(hwnd, user32)
+        subclass.install()
+        _SUBCLASSES[hwnd] = subclass
+        user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style | FRAME_STYLES)
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED)
+    except Exception as exc:  # noqa: BLE001 - sin redimensionar, la app sigue siendo usable
+        logger.warning("No se pudo activar el borde de tamaño de la ventana: %s", exc)
+        return False
+    try:
+        # Grosor real del borde (lo que WM_NCCALCSIZE dejó fuera del área cliente).
+        window, client = _window_size(hwnd, user32), _client_size(hwnd, user32)
+        width = target[0] + window[0] - client[0]
+        height = target[1] + window[1] - client[1]
+        if (width, height) != window:
+            user32.SetWindowPos(hwnd, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
+    except Exception as exc:  # noqa: BLE001 - el borde ya funciona; sólo queda algo más chica
+        logger.warning("No se pudo ajustar el tamaño de la ventana sin marco: %s", exc)
+    return True
+
+
+def window_is_minimized(hwnd: int | None, user32: Any = None) -> bool:
+    """True si la ventana está minimizada (lectura inmediata, segura desde cualquier hilo)."""
+    if hwnd is None:
+        return False
+    try:
+        user32 = _user32() if user32 is None else user32
+        return bool(user32.IsIconic(hwnd))
+    except Exception:  # noqa: BLE001 - sin dato, se asume que no
+        return False
+
+
+def window_is_maximized(hwnd: int | None, user32: Any = None) -> bool:
+    """True si la ventana está maximizada (lectura inmediata, segura desde cualquier hilo)."""
+    if hwnd is None:
+        return False
+    try:
+        user32 = _user32() if user32 is None else user32
+        return bool(user32.IsZoomed(hwnd))
+    except Exception:  # noqa: BLE001 - sin dato, se asume restaurada
+        return False
+
+
+def enable_drag_regions(window: Any, on_result: Callable[[bool], None] = lambda _ok: None) -> bool:
+    """Activa en WebView2 las zonas `app-region: drag` (barra de título nativa dentro de la página).
+
+    Se llama en el hilo de la interfaz antes de mostrar la ventana (evento before_show de pywebview):
+    la opción se pone en cuanto CoreWebView2 termina de iniciarse, antes de cargar la página, y
+    `on_result(True/False)` avisa si quedó activa. Sin ella (runtime antiguo u otro backend) la
+    página usa el arrastre por JS de pywebview (clase `pywebview-drag-region`).
+    """
+    try:
+        control = window.native.browser.webview
+    except Exception:  # noqa: BLE001 - backend distinto de WinForms + EdgeChromium
+        logger.debug("Sin control WebView2 para las zonas de arrastre", exc_info=True)
+        on_result(False)
+        return False
+
+    def on_ready(sender: Any, args: Any) -> None:
+        enabled = False
+        try:
+            if args.IsSuccess:
+                sender.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
+                enabled = True
+        except Exception:  # noqa: BLE001 - runtime antiguo: queda el arrastre por JS
+            logger.info("WebView2 no admite zonas de arrastre nativas; se usa el arrastre de pywebview.")
+        on_result(enabled)
+
+    try:
+        control.CoreWebView2InitializationCompleted += on_ready
+    except Exception:  # noqa: BLE001
+        logger.debug("No se pudo suscribir a CoreWebView2InitializationCompleted", exc_info=True)
+        on_result(False)
+        return False
+    return True
 
 
 def apply_translucent(

@@ -61,10 +61,37 @@ html.translucent .scene{display:none}
    zona que se desplaza si el contenido no cabe; nunca hay desplazamiento horizontal. */
 .layout{position:relative;width:100%;min-height:100%;padding:10px 12px 14px;display:flex;flex-direction:column;gap:10px;min-width:0}
 
-/* Barra superior (vidrio). Celular: rejilla de 2 filas (marca, estado, Atajos, Iniciar / medidores). */
-.toolbar{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:6px 8px 6px 14px;border-radius:22px;min-width:0;flex:none}
+/* ---------- Barra de título propia (ventana sin marco nativo) ----------
+   Las zonas .drag son la "barra de título" de Windows (WebView2 app-region): arrastran la ventana con
+   Aero Snap y el doble clic maximiza/restaura. Todo control dentro de ellas lleva no-drag para recibir
+   clics. Con una hoja modal abierta no se arrastra (el fondo de la hoja tapa la barra). */
+.drag{-webkit-app-region:drag;app-region:drag}
+.toolbar button,.toolbar select,.toolbar .status,.toolbar kbd{-webkit-app-region:no-drag;app-region:no-drag}
+html.modal-open .drag{-webkit-app-region:no-drag;app-region:no-drag}
+/* Franja superior de 5 px: redimensiona por arriba (Windows la trata como borde superior). */
+.resize-top{position:fixed;top:0;left:0;right:0;height:5px;z-index:30}
+/* Botones de ventana: nunca se envuelven ni se recortan (flex:none, ancho fijo); Cerrar en rojo al
+   pasar el puntero, como en Windows. */
+.winctl{grid-area:win;display:flex;align-items:center;gap:2px;flex:none;justify-self:end;white-space:nowrap}
+.winbtn{flex:none;width:34px;height:30px;display:grid;place-items:center;padding:0;border:0;border-radius:999px;background:transparent;color:var(--text);cursor:default;transition:background-color .12s,color .12s}
+.winbtn svg{display:block}
+.winbtn:hover{background:var(--fill-h)}
+.winbtn:active{background:rgba(255,255,255,.18)}
+.winbtn.close:hover,.winbtn.close:focus-visible{background:#c42b1c;color:#fff}
+.winbtn.close:active{background:#a32416;color:#fff}
+.winbtn .ico-restore,html.is-maximized .winbtn .ico-max{display:none}
+html.is-maximized .winbtn .ico-restore{display:block}
+
+/* Barra superior (vidrio), fija arriba al desplazar para que los botones de ventana estén siempre a la
+   vista. Celular: 3 filas (marca + botones de ventana / estado, Atajos, Iniciar / medidores). */
+.toolbar{position:sticky;top:6px;z-index:10;display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"brand brand win" "status hk run" "meters meters meters";align-items:center;gap:6px 8px;padding:6px 8px 6px 14px;border-radius:22px;min-width:0;flex:none}
 .toolbar .actions{display:contents}
-.brand{flex:none;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:.2px;white-space:nowrap}
+.toolbar .brand{grid-area:brand}
+.toolbar .status{grid-area:status}
+.toolbar #openHk{grid-area:hk}
+.toolbar #run{grid-area:run}
+.toolbar .meters{grid-area:meters}
+.brand{flex:none;display:flex;align-items:center;gap:8px;font-size:17px;font-weight:700;letter-spacing:.2px;white-space:nowrap;min-width:0;overflow:hidden;cursor:default}
 .brand svg{flex:none}
 .status{display:inline-flex;align-items:center;gap:7px;padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);font-size:12.5px;font-weight:600;white-space:nowrap;min-width:0;max-width:min(300px,100%);flex:0 1 auto;overflow:hidden;justify-self:start}
 .status .status-text{overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -72,7 +99,7 @@ html.translucent .scene{display:none}
 .status.on{color:#c6f6de}.status.on .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
 .status.bp{color:#ffe2ad}.status.bp .dot{background:var(--warn);box-shadow:0 0 8px var(--warn)}
 .status.err{color:#ffd0d3;background:rgba(255,80,90,.16);border-color:rgba(255,120,128,.4)}.status.err .dot{background:var(--danger);border-radius:1px;transform:rotate(45deg)}
-.meters{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--muted);min-width:0;grid-column:1/-1;grid-row:2;padding:0 4px 2px 0}
+.meters{display:flex;align-items:center;gap:14px;font-size:12px;color:var(--muted);min-width:0;padding:0 4px 2px 0}
 .mtr{display:grid;grid-template-columns:auto minmax(0,1fr) 44px;gap:6px;align-items:center;flex:1 1 0;min-width:0}
 .hk-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px}
 .hk-btn svg{flex:none}
@@ -232,9 +259,10 @@ dialog::backdrop{background:rgba(5,6,12,.45);-webkit-backdrop-filter:blur(6px);b
    Los paneles de pestaña se "disuelven" (display:contents) para colocar sus tarjetas en la rejilla. */
 @media (min-width:640px){
   .layout{padding:12px 14px 14px}
-  .toolbar{display:flex;flex-wrap:wrap;gap:8px 10px}
-  .toolbar .actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;flex:1 1 auto;min-width:0;flex-wrap:wrap}
-  .meters{grid-column:auto;grid-row:auto;padding:0;flex:0 1 auto}
+  /* Barra: fila 1 marca, estado y botones de ventana; fila 2 medidores, Atajos y Detener. */
+  .toolbar{grid-template-columns:auto minmax(0,1fr) auto;grid-template-areas:"brand status win" "actions actions actions";gap:6px 10px}
+  .toolbar .actions{grid-area:actions;display:flex;align-items:center;justify-content:flex-end;gap:10px;min-width:0}
+  .meters{padding:0;flex:0 1 auto;min-width:0}
   .mtr{grid-template-columns:auto minmax(40px,80px) 44px;flex:0 1 auto}
   .hk-btn{width:auto;min-height:30px;padding:4px 12px}
   .hk-btn svg{display:none}
@@ -257,8 +285,9 @@ dialog::backdrop{background:rgba(5,6,12,.45);-webkit-backdrop-filter:blur(6px);b
    Ajustes se estira hasta el borde inferior con un slider por fila (se desplaza por dentro si falta alto). */
 @media (min-width:1100px){
   .layout{padding:16px 20px 18px;gap:12px}
-  .toolbar{flex-wrap:nowrap;border-radius:999px;padding:6px 8px 6px 18px}
-  .toolbar .actions{flex-wrap:nowrap;gap:12px}
+  /* Toda la barra en una fila (con menos ancho el estado quedaría aplastado); botones de ventana al final. */
+  .toolbar{grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"brand status actions win";border-radius:999px;padding:6px 8px 6px 18px;column-gap:12px}
+  .toolbar .actions{gap:12px;flex:none}
   .meters{gap:16px}
   .mtr{grid-template-columns:auto minmax(60px,110px) 46px}
   .body{grid-template-columns:clamp(340px,24vw,480px) minmax(0,1fr);column-gap:16px}

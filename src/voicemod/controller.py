@@ -77,6 +77,26 @@ class Cancellable(Protocol):
     def cancel(self) -> None: ...
 
 
+class WindowControls(Protocol):
+    """Operaciones de la ventana para la barra de título HTML (las da app.py; aquí no se importa webview).
+
+    `is_maximized` y `native_drag` deben responder al instante desde cualquier hilo.
+    """
+
+    def minimize(self) -> None: ...
+
+    def toggle_maximize(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def is_maximized(self) -> bool: ...
+
+    def native_drag(self) -> bool: ...
+
+
+WINDOW_NOT_READY = "La ventana todavía no está lista."
+
+
 Scheduler = Callable[[float, Callable[[], None]], Cancellable]
 
 
@@ -134,6 +154,7 @@ class Controller:
         translucent_supported: bool = False,
         on_translucent: Callable[[bool], bool | None] | None = None,
         host_api: str = DEFAULT_HOSTAPI,
+        window_controls: WindowControls | None = None,
     ) -> None:
         self._lock = threading.RLock()
         self._engine_factory = engine_factory
@@ -143,6 +164,7 @@ class Controller:
         self._translucent_supported = translucent_supported
         self._on_translucent = on_translucent
         self._host_api = host_api
+        self._window_controls = window_controls
 
         self._cfg = load_config(config_file)
         cfg = self._cfg
@@ -192,6 +214,7 @@ class Controller:
 
     def get_state(self) -> dict[str, Any]:
         """Estado completo para la ventana (la página lo consulta ~4 veces por segundo)."""
+        window = self._window_state()  # fuera del lock: no toca el estado del audio
         with self._lock:
             self._poll_engine()
             latency = None
@@ -219,6 +242,7 @@ class Controller:
                 "error": dict(self._error) if self._error is not None else None,
                 "settings": {"translucent": self._translucent, "blocksize": self._blocksize},
                 "translucent_supported": self._translucent_supported,
+                "window": window,
             }
 
     def get_levels(self) -> dict[str, float]:
@@ -408,6 +432,44 @@ class Controller:
                 return _fail("No se pudo aplicar el fondo translúcido; se mantiene el fondo propio de la app.")
             self._save()
         return _ok()
+
+    # --- API de la página: barra de título (ventana sin marco) ------------------------------------
+
+    def window_minimize(self) -> Result:
+        return self._window_action("minimize", "No se pudo minimizar la ventana")
+
+    def window_toggle_maximize(self) -> Result:
+        return self._window_action("toggle_maximize", "No se pudo maximizar o restaurar la ventana")
+
+    def window_close(self) -> Result:
+        """Botón Cerrar: igual que cerrar la ventana (se oculta en la bandeja; el audio sigue)."""
+        return self._window_action("close", "No se pudo cerrar la ventana")
+
+    def _window_action(self, name: str, failure: str) -> Result:
+        # Sin el lock: la operación espera al hilo de la interfaz y no toca el estado del audio.
+        controls = self._window_controls
+        if controls is None:
+            return _fail(WINDOW_NOT_READY)
+        try:
+            getattr(controls, name)()
+        except Exception as exc:  # noqa: BLE001 - se informa a la página, nunca se propaga
+            logger.warning("%s: %s", failure, exc)
+            return _fail(f"{failure}: {exc}")
+        return _ok()
+
+    def _window_state(self) -> dict[str, bool]:
+        controls = self._window_controls
+        if controls is None:
+            return {"maximized": False, "native_drag": False}
+        try:
+            maximized = bool(controls.is_maximized())
+        except Exception:  # noqa: BLE001 - sin dato, se muestra como restaurada
+            maximized = False
+        try:
+            native_drag = bool(controls.native_drag())
+        except Exception:  # noqa: BLE001
+            native_drag = False
+        return {"maximized": maximized, "native_drag": native_drag}
 
     # --- sólo Python (app, bandeja, atajos) -------------------------------------------------------
 

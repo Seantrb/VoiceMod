@@ -502,7 +502,8 @@ def test_python_only_helpers_are_hidden_from_javascript(cfg_file: Path, schedule
     exposed = {name for name in dir(ctl) if not name.startswith("_")
                and getattr(getattr(ctl, name), "_serializable", True)}
     assert exposed == {"get_state", "get_levels", "start", "stop", "retry", "set_device", "set_monitor_enabled",
-                       "select_preset", "set_param", "set_bypass", "set_hotkey", "set_translucent"}
+                       "select_preset", "set_param", "set_bypass", "set_hotkey", "set_translucent",
+                       "window_minimize", "window_toggle_maximize", "window_close"}
 
 
 def test_bypass_observer_is_notified_on_every_bypass_change(cfg_file: Path, scheduler: FakeScheduler) -> None:
@@ -623,3 +624,87 @@ def test_saved_virtual_cable_monitor_is_cleared(cfg_file: Path, scheduler: FakeS
     ctl.start()
     monitor = _engine().monitor_device
     assert monitor is None or "CABLE" not in monitor.name
+
+
+# --- barra de título propia (ventana sin marco) ------------------------------------------------
+
+
+class FakeWindowControls:
+    """Adaptador de ventana falso: registra las operaciones que pide la barra de título HTML."""
+
+    def __init__(self, native_drag: bool = True, fail: Exception | None = None) -> None:
+        self.calls: list[str] = []
+        self.maximized = False
+        self._native_drag = native_drag
+        self.fail = fail
+
+    def _do(self, name: str) -> None:
+        if self.fail is not None:
+            raise self.fail
+        self.calls.append(name)
+
+    def minimize(self) -> None:
+        self._do("minimize")
+
+    def toggle_maximize(self) -> None:
+        self._do("toggle_maximize")
+        self.maximized = not self.maximized
+
+    def close(self) -> None:
+        self._do("close")
+
+    def is_maximized(self) -> bool:
+        return self.maximized
+
+    def native_drag(self) -> bool:
+        return self._native_drag
+
+
+def test_window_buttons_delegate_to_the_window_adapter(cfg_file: Path, scheduler: FakeScheduler) -> None:
+    window = FakeWindowControls()
+    ctl = make(cfg_file, scheduler, window_controls=window)
+    assert ctl.get_state()["window"] == {"maximized": False, "native_drag": True}
+    assert ctl.window_minimize() == {"ok": True, "error": None}
+    assert ctl.window_toggle_maximize() == {"ok": True, "error": None}
+    assert ctl.get_state()["window"] == {"maximized": True, "native_drag": True}
+    assert ctl.window_toggle_maximize() == {"ok": True, "error": None}
+    assert ctl.get_state()["window"]["maximized"] is False
+    assert ctl.window_close() == {"ok": True, "error": None}
+    assert window.calls == ["minimize", "toggle_maximize", "toggle_maximize", "close"]
+    json.dumps(ctl.get_state())
+
+
+def test_window_state_reports_the_fallback_drag(cfg_file: Path, scheduler: FakeScheduler) -> None:
+    ctl = make(cfg_file, scheduler, window_controls=FakeWindowControls(native_drag=False))
+    assert ctl.get_state()["window"] == {"maximized": False, "native_drag": False}
+
+
+def test_window_buttons_without_adapter_fail_cleanly(cfg_file: Path, scheduler: FakeScheduler) -> None:
+    ctl = make(cfg_file, scheduler)
+    for method in (ctl.window_minimize, ctl.window_toggle_maximize, ctl.window_close):
+        assert method() == {"ok": False, "error": "La ventana todavía no está lista."}
+    state = ctl.get_state()
+    assert state["window"] == {"maximized": False, "native_drag": False}
+    json.dumps(state)
+
+
+@pytest.mark.parametrize(("method", "message"), [
+    ("window_minimize", "No se pudo minimizar la ventana: sin Invoke"),
+    ("window_toggle_maximize", "No se pudo maximizar o restaurar la ventana: sin Invoke"),
+    ("window_close", "No se pudo cerrar la ventana: sin Invoke"),
+])
+def test_window_button_errors_are_returned_not_raised(cfg_file: Path, scheduler: FakeScheduler, method: str,
+                                                      message: str) -> None:
+    window = FakeWindowControls(fail=RuntimeError("sin Invoke"))
+    ctl = make(cfg_file, scheduler, window_controls=window)
+    assert getattr(ctl, method)() == {"ok": False, "error": message}
+    assert window.calls == [] and window.maximized is False
+
+
+def test_window_state_survives_a_broken_adapter(cfg_file: Path, scheduler: FakeScheduler) -> None:
+    class Broken(FakeWindowControls):
+        def is_maximized(self) -> bool:
+            raise OSError("ventana destruida")
+
+    ctl = make(cfg_file, scheduler, window_controls=Broken())
+    assert ctl.get_state()["window"] == {"maximized": False, "native_drag": True}

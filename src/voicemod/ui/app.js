@@ -2,6 +2,8 @@
 // - get_state() ~4 veces por segundo y get_levels() ~10 veces por segundo (sin pushes de Python).
 // - Los métodos que cambian algo devuelven {ok, error}; si ok es false se muestra el error un momento.
 // - Nunca se bloquea la interfaz: cada llamada es una promesa y los sondeos no se solapan.
+// - La ventana no tiene marco nativo: la barra superior hace de barra de título (minimizar,
+//   maximizar/restaurar y cerrar a la bandeja van por la API; el arrastre lo hace WebView2).
 "use strict";
 
 const STATE_MS = 250;
@@ -166,6 +168,7 @@ function render() {
   renderParams();
   renderBypass();
   renderHotkeys();
+  renderWindow();
   const translucent = Boolean(S.translucent_supported && S.settings && S.settings.translucent);
   document.documentElement.classList.toggle("translucent", translucent);
   $("#translucentRow").hidden = !S.translucent_supported;
@@ -187,6 +190,21 @@ function renderStatus() {
   if (!run.dataset.busy) run.disabled = false;
   run.textContent = S.running ? "Detener" : "Iniciar";
   run.className = "btn " + (S.running ? "danger" : "primary");
+}
+
+// Botón Maximizar/Restaurar según el estado real de la ventana (también cambia por doble clic, Win+flechas
+// o Snap). Si WebView2 no tiene zonas de arrastre nativas, la marca usa el arrastre por JS de pywebview.
+function renderWindow() {
+  const w = S.window || {};
+  const maximized = Boolean(w.maximized);
+  document.documentElement.classList.toggle("is-maximized", maximized);
+  const button = $("#winMax");
+  const label = maximized ? "Restaurar" : "Maximizar";
+  if (button.getAttribute("aria-label") !== label) {
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  $("#appTitle").classList.toggle("pywebview-drag-region", w.native_drag === false);
 }
 
 function renderBanner() {
@@ -436,6 +454,29 @@ async function toggleTranslucent() {
   button.disabled = false;
 }
 
+// ---------- barra de título ----------
+
+function windowMinimize() { return call(() => window.pywebview.api.window_minimize()); }
+function windowToggleMaximize() { return call(() => window.pywebview.api.window_toggle_maximize()); }
+// Cerrar = ocultar en la bandeja (el audio sigue), igual que Alt+F4.
+function windowClose() { return call(() => window.pywebview.api.window_close()); }
+
+function wireTitleBar() {
+  $("#winMin").addEventListener("click", windowMinimize);
+  $("#winMax").addEventListener("click", windowToggleMaximize);
+  $("#winClose").addEventListener("click", windowClose);
+  // Con zonas de arrastre nativas, Windows maneja el doble clic; esto es sólo para el arrastre por JS.
+  $("#appTitle").addEventListener("dblclick", () => {
+    if (S && S.window && S.window.native_drag === false) windowToggleMaximize();
+  });
+  // Al cambiar el tamaño (maximizar por doble clic, Snap, Win+flechas) se refresca el icono enseguida.
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (started) refreshSoon(); }, 120);
+  });
+}
+
 // ---------- atajos: grabación ----------
 
 function hkMsg(message, isError = false) {
@@ -590,6 +631,7 @@ function wireTabs() {
 
 function wire() {
   wireTabs();
+  wireTitleBar();
   $("#run").addEventListener("click", toggleRun);
   $("#retry").addEventListener("click", retry);
   $("#bypass").addEventListener("click", toggleBypass);
@@ -603,6 +645,7 @@ function wire() {
   openHk.addEventListener("click", () => {
     hkMsg("Usa Ctrl o Alt en cada combinación para no chocar con el juego.");
     dlg.showModal();
+    document.documentElement.classList.add("modal-open");
     const b = $("#hotkeys .hk-row button");
     if (b) b.focus();
   });
@@ -610,7 +653,11 @@ function wire() {
   $("#closeHk").addEventListener("click", closeSheet);
   // Esc durante la grabación sólo cancela la grabación; no cierra la hoja.
   dlg.addEventListener("cancel", (e) => { if (escCancelsCapture || capture !== null) e.preventDefault(); });
-  dlg.addEventListener("close", () => { if (capture !== null) endCapture(null); openHk.focus(); });
+  dlg.addEventListener("close", () => {
+    document.documentElement.classList.remove("modal-open");
+    if (capture !== null) endCapture(null);
+    openHk.focus();
+  });
   dlg.addEventListener("click", (e) => { if (e.target === dlg) closeSheet(); });
 
   // Brillo "líquido" que sigue al puntero.

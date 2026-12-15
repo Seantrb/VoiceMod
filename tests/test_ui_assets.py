@@ -287,3 +287,103 @@ def test_narrow_tabs_have_accessible_markup() -> None:
     js = _js_sources()
     for key in ("ArrowLeft", "ArrowRight", "Home", "End", "aria-selected"):
         assert key in js, key
+
+
+# --- Barra de título propia (ventana sin marco) -----------------------------------------------
+
+
+class _AttrCollector(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_id: dict[str, tuple[str, dict[str, str | None]]] = {}
+        self.parents: dict[str, list[str]] = {}
+        self._stack: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        data = dict(attrs)
+        element_id = data.get("id")
+        if element_id:
+            self.by_id[element_id] = (tag, data)
+            self.parents[element_id] = list(self._stack)
+        if tag not in ("br", "img", "input", "meta", "link", "path", "rect", "wbr", "source"):
+            self._stack.append(element_id or f"{tag}.{data.get('class') or ''}")
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._stack and tag not in ("path", "rect"):
+            self._stack.pop()
+
+
+def _page() -> _AttrCollector:
+    collector = _AttrCollector()
+    collector.feed(INDEX.read_text(encoding="utf-8"))
+    return collector
+
+
+def test_title_bar_has_accessible_window_buttons() -> None:
+    page = _page()
+    expected = {"winMin": "Minimizar", "winMax": "Maximizar", "winClose": "Cerrar"}
+    for element_id, label in expected.items():
+        tag, attrs = page.by_id[element_id]
+        assert tag == "button" and attrs.get("type") == "button", element_id
+        assert attrs.get("aria-label") == label, element_id
+        assert attrs.get("title"), element_id
+        assert any("toolbar" in parent for parent in page.parents[element_id]), f"{element_id} fuera de la barra"
+    html = INDEX.read_text(encoding="utf-8")
+    assert 'role="group" aria-label="Controles de la ventana"' in html
+    # Orden de Windows: Minimizar, Maximizar/Restaurar, Cerrar (también para el tabulador).
+    assert html.index('id="winMin"') < html.index('id="winMax"') < html.index('id="winClose"')
+    assert html.index('id="run"') < html.index('id="winMin"')
+
+
+def test_title_is_a_drag_region_and_controls_are_not() -> None:
+    page = _page()
+    assert "drag" in (page.by_id["appTitle"][1].get("class") or "").split()
+    rules = [(media, sel.replace(" ", ""), d.replace(" ", "")) for media, sel, d in _css_rules(_css())]
+    assert any(sel == ".drag" and "app-region:drag" in d and "-webkit-app-region:drag" in d for _m, sel, d in rules)
+    no_drag = [sel for _m, sel, d in rules if "app-region:no-drag" in d]
+    assert any(".toolbarbutton" in sel for sel in no_drag), "los botones de la barra deben recibir clics"
+    assert any("modal-open" in sel for sel in no_drag), "con la hoja de atajos abierta no se arrastra"
+    js = _js_sources()
+    assert "modal-open" in js
+    # Sin zonas nativas (WebView2 antiguo): arrastre por JS de pywebview y doble clic propio.
+    assert "pywebview-drag-region" in js and "dblclick" in js and "native_drag" in js
+
+
+def test_window_buttons_never_wrap_and_close_turns_red() -> None:
+    rules = [(media, sel.replace(" ", ""), d.replace(" ", "")) for media, sel, d in _css_rules(_css())]
+    winctl = next(d for m, sel, d in rules if sel == ".winctl" and not m)
+    assert "flex:none" in winctl and "white-space:nowrap" in winctl
+    winbtn = next(d for m, sel, d in rules if sel == ".winbtn" and not m)
+    assert "flex:none" in winbtn and re.search(r"(^|;)width:\d+px", winbtn)
+    close_hover = next(d for m, sel, d in rules if ".winbtn.close:hover" in sel)
+    assert "background:#c42b1c" in close_hover and "color:#fff" in close_hover
+    assert any(".winbtn.close:focus-visible" in sel for _m, sel, _d in rules)
+    # Icono Maximizar/Restaurar según el estado y etiqueta accesible que cambia con él.
+    assert any("is-maximized" in sel and ".ico-restore" in sel for _m, sel, _d in rules)
+    js = _js_sources()
+    assert '"Restaurar"' in js and '"Maximizar"' in js and "is-maximized" in js
+
+
+def test_window_buttons_stay_on_the_first_toolbar_row_at_every_breakpoint() -> None:
+    areas = [(media.replace(" ", ""), d) for media, sel, d in _css_rules(_css())
+             if sel.strip() == ".toolbar" and "grid-template-areas" in d]
+    medias = {media for media, _d in areas}
+    assert {"", "@media(min-width:640px)", "@media" + WIDE_QUERY} <= medias, medias
+    for media, decls in areas:
+        rows = re.findall(r'"([^"]+)"', decls.split("grid-template-areas:", 1)[1])
+        assert rows and rows[0].split()[-1] == "win", f"{media or 'Celular'}: {rows}"
+        assert all("win" not in row.split() for row in rows[1:]), f"{media}: botones en otra fila"
+    sticky = next(d for m, sel, d in _css_rules(_css()) if sel.strip() == ".toolbar" and not m)
+    assert "position:sticky" in sticky.replace(" ", ""), "la barra de título debe quedar visible al desplazar"
+
+
+def test_status_is_not_squeezed_by_a_single_row_title_bar_below_wide() -> None:
+    # En una sola fila (marca, estado, medidores, Atajos, Detener y botones de ventana) el estado sólo
+    # tiene sitio desde Pantalla máxima; con menos ancho (p. ej. 900 px) la barra usa dos filas.
+    for media, sel, decls in _css_rules(_css()):
+        if sel.strip() != ".toolbar" or "grid-template-areas" not in decls:
+            continue
+        rows = re.findall(r'"([^"]+)"', decls.split("grid-template-areas:", 1)[1])
+        single_row = any({"status", "actions"} <= set(row.split()) for row in rows)
+        if single_row:
+            assert media.replace(" ", "") == "@media" + WIDE_QUERY, f"una sola fila en {media or 'Celular'}"

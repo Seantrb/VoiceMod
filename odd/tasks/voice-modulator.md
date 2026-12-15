@@ -23,6 +23,7 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
   - Mide y reporta la latencia que agrega el preset comparada con los demás.
   - Dime cómo probarlo y qué valores mover si suena a \"ardilla\" (bajar formantes) o si suena a \"hombre agudo\" (subir formantes)."
 - S18 (Voz femenina, aire): user chose "Sí, agrégalo" to: "¿Agrego un cuarto parámetro 'aire' (respiración suave en agudos) para que suene más femenina?" — option text: "0-100, default bajo; suma ruido de respiración filtrado siguiendo tu voz". Formant range stays 0..25 % (user: "No, primero pruebo la combinación B").
+- S20 (title bar): user chose "B: Totalmente personalizada en HTML" for: "¿Cómo querés la barra de título de la ventana?" (frameless pywebview window; glass title bar in HTML with own minimize/maximize/close; known tradeoffs told to user: Windows 11 Snap layouts lost, edge resizing to be verified).
 - S14 (Fase 3): "GUI: selección de dispositivos, botones de presets, sliders, bypass, monitoreo on/off, atajo de teclado." (GUI tech changed to pywebview per L17)
 - S15 (Fase 4): "Empaquetado con PyInstaller y prueba del .exe."
 - S16 (Fase 5): "GitHub Actions + README (instalación de VB-Cable con enlace oficial, configuración en Discord incluyendo apagar Krisp y la cancelación de eco, aviso de SmartScreen) + primer Release v0.1.0."
@@ -38,6 +39,7 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - [x] T3d — pending analysis items (L13): #1 failed switch restores selection, #15 BreathStage empty block, #2 stale error after stop, #4/#5 per-preset level calibration, #7 startup underruns — worker — commit: own commit
 - [x] T4a — S14, S19: Phase 3 backend (controller API L19, engine levels + live monitor output, hotkeys manager, tray, WebView2 check, Mica option, --cli entry, deps) — worker — commit: own commit
 - [x] T4b — S14, S19: Phase 3 web UI (ui/ from artboard 04 wired to L19 API) + app smoke — worker — commit: own commit
+- [x] T4c — S20: custom HTML title bar (frameless window) — worker — commit: own commit
 - [ ] T4 — S14: Phase 3 GUI — pending
 - [ ] T5 — S15: Phase 4 PyInstaller — pending
 - [ ] T6 — S16: Phase 5 CI + README + release v0.1.0 — pending
@@ -128,4 +130,6 @@ Full context lives in `CLAUDE.md`. This document tracks tasks and evidence.
 - L20 (evidence, T4a): backend per L19 by worker; verify (Risk items 4,5): concurrency stress clean (monitor swap 2000 cycles, 6x150 controller calls), WebView2 detection correct, JS API exact; fixed B1 translucent fallback rollback, A1 non-string hotkey, A2 observers outside lock, A4 monitor-only retry; transitive deps pinned. 295 tests pass. Mica verified on build 26300.
 - L21 (user disposition): native review of Phase 3 range too large (lens_context_budget_exceeded); UI commit 444ef4c review declined by user; backend commit 3e7b834 (3093 lines) left unreviewed by explicit user choice "Dejarlo sin revisar" (covered by independent verify L20 + 295 tests). GUI smoke: window ran 3.5 min, clean exit 0.
 - L22 (user, layout feedback): rejected the centered capped layout ("No me gusta ese diseño en el centro"); provided canvas references (layout only, not colors): Celular (header with Detener; meters row; tabs "Efectos y Ajustes" / "Dispositivos"; BYPASS card with a switch; presets 2-col grid; sliders stacked), Tablet (header + meters row with Atajos/Detener; left column Dispositivos + BYPASS + tray note; right column presets 2-col grid + Ajustes 2x2), and for maximized the user chose "El segundo (abarca toda la pantalla)": full width, left column ~470 px (Dispositivos, BYPASS, tray note), right: presets 2 columns x 4 rows full width, Ajustes panel stretching to the bottom with full-width stacked sliders.
+- L23 (user, verbatim question): "cundo se pase a un exe, la barra de arriba donde esta el el titulo y los controles de la ventana, se quedaran tal cual el diseño de ahora?" -> chose custom HTML title bar (S20).
+- L24 (evidence, T4c): custom HTML title bar implemented by worker (interrupted by provider rate limit, then by user); 362 tests pass; live verification done by the user: "ya lo probe y se comporta bien".
 - L2 (decision): streaming uses sounddevice InputStream + per-output ring buffers + OutputStreams (supports monitor as 2nd output; absorbs USB/VB-Cable clock drift; ~1 block extra latency). pedalboard.io.AudioStream rejected: single output only.

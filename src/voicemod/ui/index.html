@@ -11,9 +11,12 @@
 <body>
 <div class="app">
   <div class="scene" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="blob b4"></span></div>
+  <!-- Ventana sin marco nativo: franja superior para redimensionar por arriba (Windows la trata como borde). -->
+  <div class="resize-top drag" aria-hidden="true"></div>
   <div class="layout">
-    <header class="toolbar glass">
-      <h1 id="appTitle" class="brand"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="7.5" y="2" width="7" height="12" rx="3.5" fill="none" stroke="#c9d4ff" stroke-width="1.7"/><path d="M4 10.5a7 7 0 0 0 14 0M11 17.5V20" fill="none" stroke="#c9d4ff" stroke-width="1.7" stroke-linecap="round"/></svg>VoiceMod</h1>
+    <!-- Barra de título propia: la barra entera (salvo sus controles) arrastra la ventana; doble clic maximiza. -->
+    <header class="toolbar glass drag">
+      <h1 id="appTitle" class="brand drag"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="7.5" y="2" width="7" height="12" rx="3.5" fill="none" stroke="#c9d4ff" stroke-width="1.7"/><path d="M4 10.5a7 7 0 0 0 14 0M11 17.5V20" fill="none" stroke="#c9d4ff" stroke-width="1.7" stroke-linecap="round"/></svg>VoiceMod</h1>
       <span id="status" class="status" role="status"><span class="dot" aria-hidden="true"></span><span class="status-text">Conectando…</span></span>
       <div class="actions">
         <div class="meters" role="group" aria-label="Niveles">
@@ -30,6 +33,11 @@
         </div>
         <button id="openHk" type="button" class="btn sm hk-btn" aria-haspopup="dialog" title="Atajos globales"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="1.5" y="4" width="15" height="10" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 7.2h1.5M8.2 7.2h1.6M12 7.2h1.5M5.5 10.8h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="hk-text">Atajos</span></button>
         <button id="run" type="button" class="btn primary" disabled>Iniciar</button>
+      </div>
+      <div class="winctl" role="group" aria-label="Controles de la ventana">
+        <button id="winMin" type="button" class="winbtn" aria-label="Minimizar" title="Minimizar"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1.5 6.5h9" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
+        <button id="winMax" type="button" class="winbtn" aria-label="Maximizar" title="Maximizar"><svg class="ico-max" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg><svg class="ico-restore" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><rect x="1.3" y="3.5" width="7.2" height="7.2" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M3.6 1.6h5.1a1.7 1.7 0 0 1 1.7 1.7v5.1" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
+        <button id="winClose" type="button" class="winbtn close" aria-label="Cerrar" title="Cerrar (VoiceMod sigue en la bandeja)"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button>
       </div>
     </header>
 

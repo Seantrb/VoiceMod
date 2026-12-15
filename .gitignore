@@ -1,0 +1,24 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Artefactos de PyInstaller (el .exe NUNCA se commitea)
+dist/
+build/
+*.exe
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Editor / SO
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VoiceMod — Modo streamer</title>
+<style>
+:root{--bg:#121419;--win:#1a1d23;--surf:#22262e;--surf2:#2b3039;--line:#3d4350;--text:#eceef2;--muted:#a7aebb;--accent:#2f6fe0;--accent-h:#3d7cf0;--slider:#4f8cff;--ok:#3ecf8e;--warn:#f2a623;--danger:#c8333a;--focus:#9ec1ff;--r:8px;
+  font-family:"Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-size:14px;line-height:1.4}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+h1,h2{margin:0}
+h1{font-size:18px;font-weight:700;letter-spacing:.2px}
+h2{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;color:var(--muted)}
+.muted{color:var(--muted)}
+/* Barra de maqueta (no forma parte de la app) */
+.demo{display:flex;gap:12px;align-items:center;padding:8px 14px;font-size:12px;color:var(--muted);background:#0c0d10;border-bottom:1px dashed #3d4350}
+.demo label{display:inline-flex;gap:4px;align-items:center;cursor:pointer}
+/* Componentes estilo customtkinter */
+.btn{font:inherit;border:1px solid var(--line);background:var(--surf2);color:var(--text);border-radius:var(--r);padding:8px 14px;min-height:36px;cursor:pointer}
+.btn:hover{background:#353b46}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.btn.primary:hover{background:var(--accent-h)}
+.btn.danger{background:var(--danger);border-color:var(--danger);color:#fff;font-weight:600}
+.btn.ghost{background:transparent}
+.btn.sm{min-height:30px;padding:4px 10px;font-size:13px}
+select{font:inherit;color:var(--text);background:var(--surf2);border:1px solid var(--line);border-radius:var(--r);padding:6px 8px;min-height:34px;width:100%;min-width:0}
+select[aria-invalid=true]{border-color:#e5484d;color:#ffc9cc}
+.status{display:inline-flex;align-items:center;gap:7px;padding:3px 10px;border-radius:999px;background:var(--surf2);font-size:12.5px;font-weight:600;white-space:nowrap}
+.status .dot{width:9px;height:9px;border-radius:50%;background:#7d8592}
+.status.on{color:#bff3d9}.status.on .dot{background:var(--ok)}
+.status.err{color:#ffc9cc}.status.err .dot{background:#e5484d;border-radius:1px;transform:rotate(45deg)}
+.banner{display:flex;gap:10px;align-items:flex-start;background:#3a1518;border:1px solid #e5484d;color:#ffe1e3;border-radius:var(--r);padding:10px 12px;font-size:13px}
+.banner[hidden]{display:none}
+.banner strong{display:block}
+.banner code{font-family:Consolas,"Cascadia Mono",monospace;color:#fff;word-break:break-all}
+.banner .btn{flex:none}
+.switch{display:inline-flex;align-items:center;gap:8px;background:none;border:0;color:var(--text);font:inherit;cursor:pointer;padding:4px 2px;min-height:32px;border-radius:6px}
+.switch .track{width:40px;height:22px;border-radius:11px;background:#4a505c;position:relative;flex:none;border:1px solid #7a8190}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#d7dbe2;transition:left .15s}
+.switch[aria-checked=true] .track{background:var(--accent);border-color:var(--accent)}
+.switch[aria-checked=true] .track::after{left:20px;background:#fff}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:24px;background:transparent;margin:0;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:6px;border-radius:3px;background:linear-gradient(to right,var(--slider) var(--fill,50%),#4a505c var(--fill,50%))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:#fff;margin-top:-6px;border:3px solid var(--slider)}
+input[type=range]::-moz-range-track{height:6px;border-radius:3px;background:#4a505c}
+input[type=range]::-moz-range-progress{height:6px;border-radius:3px;background:var(--slider)}
+input[type=range]::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid var(--slider)}
+.meter{position:relative;height:10px;border-radius:5px;background:#2e333d;overflow:hidden;border:1px solid #4a505c}
+.meter .fill{position:absolute;inset:0 auto 0 0;width:var(--v,0%);background:var(--ok);transition:width .08s linear}
+.meter.hot .fill{background:#e5484d}
+kbd{font-family:Consolas,"Cascadia Mono",monospace;font-size:12px;background:#2b3039;border:1px solid #4a505c;border-bottom-width:2px;border-radius:5px;padding:1px 6px;color:#dfe3ea;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Dirección 3: pads tipo stream deck + cajón de ajustes */
+.app{width:100%;max-width:960px;height:640px;margin:0 auto;background:#111318;display:flex;flex-direction:column;position:relative;overflow:hidden;overflow:clip}
+.bar{display:flex;align-items:center;gap:14px;padding:12px 18px;background:#181b21;border-bottom:1px solid #2a2e37}
+.bar .grow{flex:1}
+.bar .btn{min-height:40px}
+.content{flex:1;display:flex;flex-direction:column;gap:12px;padding:14px 18px 16px;min-height:0}
+.stage{flex:1;display:grid;grid-template-columns:236px 1fr;gap:18px;min-height:0}
+.left{display:flex;flex-direction:column;gap:14px}
+.bypass{font:inherit;flex:1;min-height:200px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:16px;border-radius:18px;border:3px solid #6b5420;background:#241f14;color:var(--text);cursor:pointer;text-align:center}
+.bypass:hover{background:#2e2717}
+.bp-icon{width:56px;height:56px}
+.bp-title{font-size:28px;font-weight:900;letter-spacing:2px}
+.bp-state{font-size:13px;font-weight:800;padding:3px 12px;border-radius:999px;background:#3d4350;color:#e6e9ee;letter-spacing:.5px}
+.bp-sub{font-size:13px;color:#d9cba8;max-width:190px}
+.bypass[aria-pressed=true]{background:var(--warn);border-color:#ffe2a6;color:#1b1300}
+.bypass[aria-pressed=true] .bp-sub{color:#2a1f00}
+.bypass[aria-pressed=true] .bp-state{background:#1b1300;color:#ffd27a}
+.bypass[aria-pressed=true] kbd{background:#ffe2a6;color:#1b1300;border-color:#7a5a12}
+.bypass[aria-pressed=true] .bp-icon path,.bypass[aria-pressed=true] .bp-icon circle{stroke:#1b1300}
+.vmeters{display:flex;gap:16px;justify-content:center;background:#181b21;border:1px solid #2a2e37;border-radius:14px;padding:12px}
+.vm{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:12.5px}
+.meter.v{width:30px;height:112px;border-radius:6px}
+.meter.v .fill{inset:auto 0 0 0;width:auto;height:var(--v,0%);transition:height .08s linear}
+.vm .db{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;min-width:48px;text-align:center}
+.right{display:flex;flex-direction:column;gap:12px;min-height:0}
+.sec-head{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.sec-head p{margin:0;font-size:12.5px;color:var(--muted)}
+.pads{display:grid;grid-template-columns:repeat(4,1fr);grid-auto-rows:minmax(108px,auto);gap:12px}
+.preset{font:inherit;position:relative;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:4px;padding:12px 14px;border-radius:16px;border:2px solid #353b46;background:#1e2229;color:var(--text);cursor:pointer;text-align:left}
+.preset:hover{background:#262b33;border-color:#596070}
+.preset:active{transform:translateY(1px)}
+.pn{font-size:30px;font-weight:900;line-height:1;color:#7f8797}
+.pl{font-size:16px;font-weight:800;line-height:1.15}
+.pd{font-size:12px;color:var(--muted)}
+.preset kbd{position:absolute;top:10px;right:10px;font-size:11px}
+.preset[aria-pressed=true]{background:#2f6fe0;border-color:#cfe0ff;border-width:3px;padding:11px 13px}
+.preset[aria-pressed=true] .pn{color:#fff}
+.preset[aria-pressed=true] .pd{color:#e1eaff}
+.preset[aria-pressed=true] kbd{background:#2058c0;border-color:#9dbcf5;color:#fff}
+.inuse{display:none;font-size:11px;font-weight:800;letter-spacing:.6px;background:#fff;color:#1a3f87;border-radius:999px;padding:1px 8px}
+.preset[aria-pressed=true] .inuse{display:inline-block}
+body.is-bypass .preset[aria-pressed=true]{background:#24324d;border-style:dashed}
+.strip{background:#181b21;border:1px solid #2a2e37;border-radius:14px;padding:12px 16px}
+#paramsTitle{font-size:14px;text-transform:none;letter-spacing:0;color:var(--text)}
+#params{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 22px;margin-top:6px}
+.param .ph{display:flex;justify-content:space-between;align-items:baseline}
+.param label{font-weight:700}
+.param output{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums}
+.param input[type=range]{height:32px}
+.param input[type=range]::-webkit-slider-thumb{width:24px;height:24px;margin-top:-9px}
+.param .pr{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted)}
+.param .hint{font-size:11.5px;color:var(--muted);margin:2px 0 0;line-height:1.3}
+.bypass-note{margin:4px 0 0;font-size:12.5px;color:#f6d38a}
+.bypass-note[hidden]{display:none}
+/* Cajón lateral (CTkFrame superpuesto, sin desenfoque) */
+.scrim{position:absolute;inset:0;background:rgba(5,6,8,.62)}
+.scrim[hidden]{display:none}
+.drawer{position:absolute;top:0;right:0;bottom:0;width:380px;background:#1a1d23;border-left:1px solid #3d4350;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .18s ease-out}
+.drawer.open{transform:none}
+.drawer[hidden]{display:none}
+.dh{display:flex;justify-content:space-between;align-items:center;padding:14px 16px;border-bottom:1px solid #2a2e37}
+.dh h2{font-size:17px;text-transform:none;letter-spacing:0;color:var(--text)}
+.db-body{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:16px}
+.field{display:flex;flex-direction:column;gap:5px}
+.field label{font-weight:600;font-size:13px}
+.hk{list-style:none;margin:0;padding:0}
+.hk-row{display:grid;grid-template-columns:1fr auto auto;gap:8px;align-items:center;padding:5px 0;border-top:1px solid #2a2e37;font-size:13px}
+.hk-row.capturing kbd{border-color:var(--focus);color:#fff}
+#hkMsg{margin:0;font-size:12px;color:var(--muted);min-height:1.2em}
+.tray{display:flex;gap:8px;font-size:12px;color:var(--muted);margin:0}
+@media (prefers-reduced-motion:reduce){.drawer{transition:none}.preset:active{transform:none}}
+</style>
+</head>
+<body>
+<div class="demo" role="group" aria-label="Estado de ejemplo de la maqueta">
+  <span>Maqueta · estado:</span>
+  <label><input type="radio" name="demo" value="normal" checked> Normal</label>
+  <label><input type="radio" name="demo" value="error"> Error VB-Cable</label>
+</div>
+
+<div class="app">
+  <header class="bar">
+    <h1 id="appTitle">VoiceMod</h1>
+    <span id="status" class="status on" role="status"><span class="dot" aria-hidden="true"></span><span class="status-text">Activo · ~76 ms</span></span>
+    <span class="grow"></span>
+    <button id="monitor" type="button" class="switch" role="switch" aria-checked="true"><span class="track" aria-hidden="true"></span>Escucharme</button>
+    <button id="run" type="button" class="btn danger">Detener</button>
+    <button id="openDrawer" type="button" class="btn" aria-haspopup="dialog" aria-controls="drawer" aria-expanded="false">
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style="vertical-align:-3px;margin-right:6px"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="5" cy="4" r="1.6" fill="#2b3039" stroke="currentColor" stroke-width="1.4"/><circle cx="11" cy="8" r="1.6" fill="#2b3039" stroke="currentColor" stroke-width="1.4"/><circle cx="6" cy="12" r="1.6" fill="#2b3039" stroke="currentColor" stroke-width="1.4"/></svg>Ajustes</button>
+  </header>
+
+  <main class="content" aria-labelledby="appTitle">
+    <div id="banner" class="banner" role="alert" hidden>
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true" style="flex:none;margin-top:1px"><path d="M10 2 19 18H1z" fill="none" stroke="#ff8f94" stroke-width="2" stroke-linejoin="round"/><path d="M10 8v4M10 14.5v.5" stroke="#ff8f94" stroke-width="2" stroke-linecap="round"/></svg>
+      <div style="flex:1"><strong>No se encontró VB-Cable.</strong> Descárgalo de <code>https://vb-audio.com/Cable/</code> y reinicia Windows. Tu voz no se está enviando a Discord.</div>
+      <button id="retry" type="button" class="btn sm">Reintentar</button>
+    </div>
+
+    <div class="stage">
+      <div class="left">
+        <button id="bypass" type="button" class="bypass" aria-pressed="false">
+          <svg class="bp-icon" viewBox="0 0 56 56" aria-hidden="true"><circle cx="28" cy="28" r="24" fill="none" stroke="#e8d7b0" stroke-width="3"/><path d="M12 28h6l3-9 5 18 5-14 3 5h10" fill="none" stroke="#e8d7b0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="bp-title">BYPASS</span>
+          <span class="bp-state">Desactivado</span>
+          <span class="bp-sub">Efecto activo: Voz femenina</span>
+          <kbd id="bpKey">Ctrl+Alt+B</kbd>
+        </button>
+        <div class="vmeters" role="group" aria-label="Niveles">
+          <div class="vm"><span id="lIn">Entrada</span><div id="meterIn" class="meter v" role="meter" aria-labelledby="lIn" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill"></div></div><span id="meterInDb" class="db" aria-hidden="true">—</span></div>
+          <div class="vm"><span id="lOut">Salida</span><div id="meterOut" class="meter v" role="meter" aria-labelledby="lOut" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="fill"></div></div><span id="meterOutDb" class="db" aria-hidden="true">—</span></div>
+        </div>
+      </div>
+
+      <div class="right">
+        <section aria-labelledby="hPads">
+          <div class="sec-head" style="margin-bottom:8px"><h2 id="hPads">Presets</h2><p>Clic o Ctrl+Alt+número</p></div>
+          <div id="presets" class="pads"></div>
+        </section>
+        <section class="strip" aria-labelledby="paramsTitle">
+          <div class="sec-head"><h2 id="paramsTitle">Voz femenina</h2><button id="resetParams" type="button" class="btn ghost sm">Restablecer</button></div>
+          <p id="bpNote" class="bypass-note" hidden>Bypass activo: los ajustes se aplican al desactivarlo.</p>
+          <div id="params"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div id="scrim" class="scrim" hidden></div>
+  <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="dTitle" hidden>
+    <div class="dh"><h2 id="dTitle">Ajustes</h2><button id="closeDrawer" type="button" class="btn sm" aria-label="Cerrar ajustes">Cerrar</button></div>
+    <div class="db-body">
+      <section aria-labelledby="hDev" style="display:flex;flex-direction:column;gap:10px">
+        <h2 id="hDev">Dispositivos</h2>
+        <div class="field"><label for="inDev">Micrófono</label><select id="inDev"><option>Micrófono (ROG Delta)</option><option>Micrófono (Realtek(R) Audio)</option></select></div>
+        <div class="field"><label for="outDev">Salida a Discord</label><select id="outDev"><option value="cable">CABLE Input (VB-Audio Virtual Cable)</option><option value="missing" hidden>CABLE Input no encontrado</option><option value="spk">Altavoces (Realtek(R) Audio)</option></select></div>
+        <div class="field"><label for="monDev">Monitor (para «Escucharme»)</label><select id="monDev"><option>Audífonos (ROG Delta)</option><option>Altavoces (Realtek(R) Audio)</option></select></div>
+      </section>
+      <section aria-labelledby="hHk" style="display:flex;flex-direction:column;gap:6px">
+        <h2 id="hHk">Atajos globales</h2>
+        <ul id="hotkeys" class="hk" aria-label="Atajos globales"></ul>
+        <p id="hkMsg" aria-live="polite">Funcionan aunque estés en el juego o en OBS.</p>
+      </section>
+      <p class="tray"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" style="flex:none"><rect x="1" y="9" width="14" height="6" rx="1.5" fill="none" stroke="#a7aebb" stroke-width="1.5"/><path d="M8 1v6M5 4.5 8 7l3-2.5" fill="none" stroke="#a7aebb" stroke-width="1.5"/></svg>Al cerrar la ventana, VoiceMod queda en la bandeja del sistema con el audio activo.</p>
+    </div>
+  </aside>
+</div>
+<div id="live" class="sr-only" aria-live="polite"></div>
+
+<script>
+// Plantillas propias de esta dirección
+function presetInner(p,i,combo){return `<span class="pn" aria-hidden="true">${i+1}</span><span class="pl">${p.label}</span><span class="pd">${p.desc}</span><span class="inuse" aria-hidden="true">EN USO</span><kbd>${combo}</kbd>`;}
+function paramsTitle(p){return 'Ajustes de '+p.label;}
+function paramHTML(q,k,v,id){return `<div class="ph"><label for="${id}">${q.l}</label><output for="${id}">${fmt(q,v)}</output></div><input type="range" id="${id}" min="${q.min}" max="${q.max}" step="1" value="${v}" aria-describedby="${id}r${q.hint?' '+id+'h':''}"><div class="pr" id="${id}r"><span><span class="sr-only">Mínimo </span>${fmt(q,q.min)}</span><span><span class="sr-only">Máximo </span>${fmt(q,q.max)}</span></div>${q.hint?`<p id="${id}h" class="hint">${q.hint}</p>`:''}`;}
+function afterRender(){document.getElementById('bpNote').hidden=!S.bypass;}
+// Cajón de ajustes: foco al abrir, Tab atrapado, Esc cierra y devuelve el foco
+const drawer=document.getElementById('drawer'),scrim=document.getElementById('scrim'),opener=document.getElementById('openDrawer');
+function openDrawer(){drawer.hidden=false;scrim.hidden=false;opener.setAttribute('aria-expanded','true');requestAnimationFrame(()=>drawer.classList.add('open'));document.getElementById('closeDrawer').focus({preventScroll:true});}
+function closeDrawer(){drawer.classList.remove('open');drawer.hidden=true;scrim.hidden=true;opener.setAttribute('aria-expanded','false');opener.focus();}
+opener.addEventListener('click',openDrawer);
+document.getElementById('closeDrawer').addEventListener('click',closeDrawer);
+scrim.addEventListener('click',closeDrawer);
+drawer.addEventListener('keydown',e=>{if(e.key==='Escape'){e.preventDefault();closeDrawer();return;}
+ if(e.key==='Tab'){const f=[...drawer.querySelectorAll('button,select,[tabindex]:not([tabindex="-1"])')].filter(x=>!x.disabled&&x.offsetParent!==null);const a=f[0],z=f[f.length-1];
+  if(e.shiftKey&&document.activeElement===a){e.preventDefault();z.focus();}else if(!e.shiftKey&&document.activeElement===z){e.preventDefault();a.focus();}}});
+</script>
+<script>
+// Núcleo compartido de la maqueta (datos reales de effects.py)
+const PRESETS=[
+ {label:'Grave',desc:'Voz más profunda',params:[{l:'Tono',min:-12,max:-1,def:-5,u:'st',sign:1}]},
+ {label:'Aguda',desc:'Voz más alta',params:[{l:'Tono',min:1,max:12,def:4,u:'st',sign:1}]},
+ {label:'Robot',desc:'Modulador metálico',params:[{l:'Frecuencia',min:30,max:200,def:80,u:'Hz'},{l:'Intensidad',min:0,max:100,def:100,u:'%'}]},
+ {label:'Radio/Teléfono',desc:'Banda estrecha',params:[{l:'Intensidad',min:0,max:100,def:50,u:'%'}]},
+ {label:'Eco/Cueva',desc:'Retardo + reverb',params:[{l:'Tamaño',min:0,max:100,def:60,u:'%'},{l:'Mezcla',min:0,max:100,def:40,u:'%'}]},
+ {label:'Demonio',desc:'Grave y saturada',params:[{l:'Tono',min:-12,max:-4,def:-7,u:'st',sign:1},{l:'Intensidad',min:0,max:100,def:50,u:'%'}]},
+ {label:'Ardilla',desc:'Muy aguda',params:[{l:'Tono',min:6,max:12,def:9,u:'st',sign:1}]},
+ {label:'Voz femenina',desc:'Tono + formantes',params:[{l:'Tono',min:3,max:8,def:5,u:'st',sign:1},{l:'Formantes',min:0,max:25,def:15,u:'%',hint:'Sube si suena a "hombre agudo"; baja si suena a ardilla.'},{l:'Brillo',min:0,max:100,def:50,u:''},{l:'Aire',min:0,max:100,def:20,u:'',hint:'Respiración suave en los agudos.'}]}
+];
+const S={running:true,error:false,bypass:false,preset:7,monitor:true,vals:PRESETS.map(p=>p.params.map(q=>q.def)),cap:null};
+const HK=[{label:'Bypass (voz normal)',combo:'Ctrl+Alt+B',act:'bypass'}].concat(PRESETS.map((p,i)=>({label:p.label,combo:'Ctrl+Alt+'+(i+1),act:i})));
+const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
+const RM=matchMedia('(prefers-reduced-motion: reduce)');
+const fmt=(q,v)=>(q.sign&&v>0?'+':'')+v+(q.u?' '+q.u:'');
+const announce=m=>{const l=$('#live');l.textContent='';setTimeout(()=>l.textContent=m,30);};
+
+function buildPresets(){const box=$('#presets');box.innerHTML='';PRESETS.forEach((p,i)=>{const b=document.createElement('button');b.type='button';b.className='preset';b.dataset.i=i;b.innerHTML=presetInner(p,i,HK[i+1].combo);b.addEventListener('click',()=>selectPreset(i));box.appendChild(b);});}
+function selectPreset(i){S.preset=i;buildParams();render();announce('Preset '+PRESETS[i].label+(S.bypass?' (bypass activo)':''));}
+function buildParams(){const p=PRESETS[S.preset];$('#paramsTitle').textContent=paramsTitle(p);const box=$('#params');box.innerHTML='';
+ p.params.forEach((q,k)=>{const id='p'+k,v=S.vals[S.preset][k];const w=document.createElement('div');w.className='param';w.innerHTML=paramHTML(q,k,v,id);box.appendChild(w);
+  const inp=w.querySelector('input'),out=w.querySelector('output');
+  const upd=()=>{const val=+inp.value;S.vals[S.preset][k]=val;out.textContent=fmt(q,val);inp.setAttribute('aria-valuetext',fmt(q,val));inp.style.setProperty('--fill',((val-q.min)/(q.max-q.min)*100)+'%');};
+  upd();inp.addEventListener('input',upd);});}
+function buildHK(){const box=$('#hotkeys');if(!box)return;box.innerHTML='';HK.forEach((h,i)=>{const li=document.createElement('li');li.className='hk-row';
+ li.innerHTML=`<span class="hk-label">${h.label}</span><kbd>${h.combo}</kbd><button type="button" class="btn ghost sm" aria-label="Cambiar atajo de ${h.label}">Cambiar</button>`;
+ li.querySelector('button').addEventListener('click',()=>S.cap===i?endCap('Cambio cancelado.'):startCap(i));box.appendChild(li);});}
+function hkMsg(m){const e=$('#hkMsg');if(e)e.textContent=m;}
+function startCap(i){if(S.cap!==null)buildHK();S.cap=i;const li=$$('#hotkeys .hk-row')[i];li.classList.add('capturing');li.querySelector('kbd').textContent='Presiona…';const b=li.querySelector('button');b.textContent='Cancelar';b.setAttribute('aria-label','Cancelar cambio de atajo de '+HK[i].label);
+ hkMsg('Presiona la nueva combinación para '+HK[i].label+' (con Ctrl o Alt). Esc cancela.');}
+function endCap(m){const i=S.cap;S.cap=null;buildHK();buildPresets();render();hkMsg(m);const b=$$('#hotkeys .hk-row button')[i];if(b)b.focus();}
+function comboOf(e){if(['Control','Alt','Shift','Meta','AltGraph'].includes(e.key))return null;let k=null;
+ if(e.code.startsWith('Key'))k=e.code.slice(3);else if(e.code.startsWith('Digit'))k=e.code.slice(5);else if(e.code.startsWith('Numpad')&&/\d$/.test(e.code))k='Num'+e.code.slice(-1);else if(/^F\d+$/.test(e.code))k=e.code;
+ if(!k)return null;const p=[];if(e.ctrlKey)p.push('Ctrl');if(e.altKey)p.push('Alt');if(e.shiftKey)p.push('Shift');p.push(k);return p.join('+');}
+document.addEventListener('keydown',e=>{
+ if(S.cap!==null){e.preventDefault();e.stopPropagation();if(e.key==='Escape'){endCap('Cambio cancelado.');return;}
+  const c=comboOf(e);if(!c)return;if(!e.ctrlKey&&!e.altKey){hkMsg('Usa al menos Ctrl o Alt para no chocar con las teclas del juego.');return;}
+  const d=HK.findIndex((h,j)=>j!==S.cap&&h.combo===c);if(d>=0){hkMsg(c+' ya está asignado a '+HK[d].label+'. Elige otra combinación.');return;}
+  const lab=HK[S.cap].label;HK[S.cap].combo=c;endCap('Atajo de '+lab+' guardado: '+c+'.');return;}
+ if(!e.ctrlKey&&!e.altKey)return;const c=comboOf(e);if(!c)return;const h=HK.find(x=>x.combo===c);if(!h)return;e.preventDefault();
+ if(h.act==='bypass')toggleBypass();else selectPreset(h.act);},true);
+function toggleBypass(){S.bypass=!S.bypass;render();announce(S.bypass?'Bypass activado: voz normal':'Bypass desactivado: efecto '+PRESETS[S.preset].label);}
+function setError(on){S.error=on;S.running=!on;const r=document.querySelector('input[name=demo][value='+(on?'error':'normal')+']');if(r)r.checked=true;render();}
+function render(){
+ const chip=$('#status');let cls='off',txt='Detenido';if(S.error){cls='err';txt='Sin salida de audio';}else if(S.running){cls='on';txt='Activo · ~76 ms';}
+ chip.className='status '+cls;chip.querySelector('.status-text').textContent=txt;
+ const run=$('#run');run.textContent=S.running?'Detener':'Iniciar';run.className='btn '+(S.running?'danger':'primary');
+ $('#banner').hidden=!S.error;
+ $$('#presets .preset').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.i===S.preset)));
+ const bp=$('#bypass');bp.setAttribute('aria-pressed',String(S.bypass));bp.querySelector('.bp-state').textContent=S.bypass?'ACTIVADO':'Desactivado';
+ bp.querySelector('.bp-sub').textContent=S.bypass?'Discord escucha tu voz sin efecto':'Efecto activo: '+PRESETS[S.preset].label;
+ const k=$('#bpKey');if(k)k.textContent=HK[0].combo;
+ document.body.classList.toggle('is-bypass',S.bypass);
+ $('#monitor').setAttribute('aria-checked',String(S.monitor));
+ const out=$('#outDev');out.querySelector('[value=missing]').hidden=!S.error;out.value=S.error?'missing':'cable';out.setAttribute('aria-invalid',String(S.error));
+ if(typeof afterRender==='function')afterRender();
+ tick();}
+let t=0,timer;
+function setMeter(id,v){const m=document.getElementById(id);if(!m)return;const db=Math.round((v-100)*0.6);m.setAttribute('aria-valuenow',v);m.setAttribute('aria-valuetext',v?db+' dB':'Sin señal');
+ m.querySelector('.fill').style.setProperty('--v',v+'%');m.classList.toggle('hot',v>90);const l=document.getElementById(id+'Db');if(l)l.textContent=v?db+' dB':'—';}
+function tick(){t++;const on=S.running&&!S.error;const iv=on?Math.min(100,Math.round(40+28*Math.abs(Math.sin(t/4))+Math.random()*18)):0;const ov=on?Math.min(100,Math.round(S.bypass?iv:iv*0.93)):0;setMeter('meterIn',iv);setMeter('meterOut',ov);}
+function startMeters(){clearInterval(timer);timer=setInterval(tick,RM.matches?700:110);tick();}
+RM.addEventListener&&RM.addEventListener('change',startMeters);
+$('#run').addEventListener('click',()=>{if(S.error){announce('No se puede iniciar: falta VB-Cable. Instálalo y pulsa Reintentar.');$('#retry').focus();return;}S.running=!S.running;render();announce(S.running?'Audio iniciado':'Audio detenido');});
+$('#retry').addEventListener('click',()=>{setError(false);announce('VB-Cable detectado. Audio activo.');$('#run').focus();});
+$('#bypass').addEventListener('click',toggleBypass);
+$('#monitor').addEventListener('click',()=>{S.monitor=!S.monitor;render();});
+const rp=$('#resetParams');if(rp)rp.addEventListener('click',()=>{S.vals[S.preset]=PRESETS[S.preset].params.map(q=>q.def);buildParams();announce('Valores de '+PRESETS[S.preset].label+' restablecidos');});
+$$('input[name=demo]').forEach(r=>r.addEventListener('change',()=>setError(r.value==='error')));
+buildPresets();buildParams();buildHK();render();startMeters();
+// Vista previa del estado de error: abrir el archivo con #error
+if(location.hash==='#error')setError(true);
+if(location.hash==='#ajustes')openDrawer();
+</script>
+</body>
+</html>

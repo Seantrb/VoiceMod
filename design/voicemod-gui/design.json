@@ -1,0 +1,35 @@
+{
+  "title": "VoiceMod — ventana principal (Fase 3)",
+  "brief": "Ventana de escritorio (pywebview (HTML/CSS en WebView2), tema oscuro) del modulador de voz para Discord: dispositivos de entrada/salida/monitor con 'Escucharme', medidores de nivel, estado y latencia, 8 presets con sliders dinámicos, BYPASS destacado, Iniciar/Detener, atajos globales configurables, minimizar a la bandeja y estado de error de VB-Cable. Cada maqueta tiene una barra 'Maqueta · estado' (Normal / Error VB-Cable, o abrir con #error) que no forma parte de la app.",
+  "feature": "odd/tasks/voice-modulator.md",
+  "artboards": [
+    {
+      "file": "01-panel-compacto.html",
+      "title": "Panel compacto",
+      "tradeoff": "Todo visible en una columna angosta para tener al lado del juego; los sliders y presets son más chicos y los atajos quedan plegados en un desplegable.",
+      "width": 460,
+      "height": 800
+    },
+    {
+      "file": "02-consola-tabs.html",
+      "title": "Consola con pestañas",
+      "tradeoff": "Ordenada y con espacio para explicar (descripciones, bloque de audio, consejos de Discord); bypass y niveles siempre a la vista en la barra lateral, pero dispositivos y atajos quedan a un clic y la ventana es más ancha.",
+      "width": 880,
+      "height": 640
+    },
+    {
+      "file": "03-modo-streamer.html",
+      "title": "Modo streamer",
+      "tradeoff": "Pads grandes tipo stream deck y un BYPASS enorme, ideales para cambiar rápido en vivo o con pantalla táctil; los dispositivos y atajos viven en un cajón de ajustes y la ventana ocupa más pantalla.",
+      "width": 960,
+      "height": 680
+    },
+    {
+      "file": "04-liquid-glass.html",
+      "title": "Liquid glass (pywebview)",
+      "tradeoff": "Vidrio real con backdrop-filter sobre un fondo propio de blobs: barra superior en cápsula con niveles, dispositivos y BYPASS a la izquierda, presets y sliders a la derecha, todo a la vista sin pestañas; los atajos quedan a un clic en una hoja modal. Es la más vistosa, pero exige WebView2 y un velo oscuro bajo el texto para mantener el contraste AA, y con el aviso de error la columna derecha necesita desplazarse.",
+      "width": 900,
+      "height": 640
+    }
+  ]
+}
